@@ -105,10 +105,4 @@ Data files are not in the repository. The scripts generate them. The Overture do
 - Overture Maps Foundation, including Microsoft ML Buildings
 - Palestinian Central Bureau of Statistics (PCBS)
 
-## Author
 
-Add your name and course details here.
-
-## License
-
-Add a license before making the repository public.
