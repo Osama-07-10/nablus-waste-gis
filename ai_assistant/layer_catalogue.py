@@ -1,4 +1,4 @@
-﻿import sqlite3
+import sqlite3
 from pathlib import Path
 
 
@@ -20,7 +20,7 @@ LAYER_DESCRIPTIONS = {
     "proposed_bins": "Proposed container locations.",
     "route_stops": "Truck route stops and their sequence.",
     "sairafi_station": "Al-Sairafi waste transfer station.",
-    "zahrat_al_finjan": "Zahrat Al-Finjan landfill location."
+
 }
 
 
@@ -36,6 +36,7 @@ def get_layer_catalogue(gpkg_path=GPKG_PATH):
         FROM gpkg_contents c
         LEFT JOIN gpkg_geometry_columns g
         ON c.table_name = g.table_name
+        WHERE c.table_name <> 'zahrat_al_finjan'
         ORDER BY c.table_name
     """
 
