@@ -7,13 +7,11 @@ from pathlib import Path
 
 import folium
 import geopandas as gpd
+import pandas as pd
 import requests
 import streamlit as st
 
-from folium.plugins import (
-    Fullscreen,
-    MarkerCluster,
-)
+from folium.plugins import Fullscreen, MarkerCluster
 from mcp import Client, StdioServerParameters
 from pyproj import Transformer
 from streamlit_folium import st_folium
@@ -70,7 +68,7 @@ LAYER_NAMES = {
     "sairafi_station": "محطة الصيرفي",
     "zahrat_al_finjan": "مكب زهرة الفنجان",
     "collection_routes_transfer": "مسارات النقل الإضافية",
-    "transfer_station": "محطة النقل الإضافية",
+    "transfer_station": "محطة الصيرفي - النقل",
 }
 
 LAYER_COLORS = {
@@ -92,7 +90,6 @@ LAYER_COLORS = {
     "transfer_station": "#a855f7",
 }
 
-# رموز طبقات النقاط
 POINT_STYLES = {
     "containers": {
         "color": "#06b6d4",
@@ -153,7 +150,6 @@ POINT_STYLES = {
 DEFAULT_VISIBILITY = {
     "boundary": True,
     "depot": True,
-
     "bin_sites": False,
     "collection_routes": False,
     "sairafi_station": False,
@@ -346,7 +342,6 @@ def get_map_result(tool_name, result_text):
     if parsed.get("error"):
         return None
 
-    # نتائج المسارات يتم التعامل معها في route_result
     if tool_name in [
         "find_route_to_building",
         "find_shortest_route",
@@ -673,6 +668,36 @@ def make_popup(properties, title):
     )
 
 
+def normalize_route_coordinates(coordinates):
+
+    if not coordinates:
+        return []
+
+    first_x = coordinates[0][0]
+    first_y = coordinates[0][1]
+
+    if abs(first_x) > 180 or abs(first_y) > 90:
+
+        transformer = Transformer.from_crs(
+            "EPSG:32636",
+            "EPSG:4326",
+            always_xy=True,
+        )
+
+        result = []
+
+        for x, y in coordinates:
+            lon, lat = transformer.transform(x, y)
+            result.append([lat, lon])
+
+        return result
+
+    return [
+        [coordinate[1], coordinate[0]]
+        for coordinate in coordinates
+    ]
+
+
 def add_point_feature(
     feature_group,
     name,
@@ -680,7 +705,6 @@ def add_point_feature(
     properties,
     title,
 ):
-    """يرسم النقاط كدوائر صغيرة أو رموز خاصة."""
 
     if not coordinates or len(coordinates) < 2:
         return
@@ -714,7 +738,6 @@ def add_point_feature(
             str(value) for value in first_values
         )
 
-    # المواقع المهمة تستخدم رمزاً واضحاً
     important_layers = {
         "depot",
         "sairafi_station",
@@ -896,7 +919,6 @@ def add_layer_to_map(
         "MultiPoint",
     }
 
-    # جميع طبقات النقاط ترسم بطريقة موحدة
     if geometry_types and geometry_types.issubset(point_types):
 
         add_point_layer(
@@ -1142,6 +1164,10 @@ def add_ai_result_to_map(map_object, result):
 
         else:
 
+            valid_fields = list(
+                features[0].get("properties", {}).keys()
+            )[:5]
+
             folium.GeoJson(
                 geojson,
                 name=title,
@@ -1152,11 +1178,9 @@ def add_ai_result_to_map(map_object, result):
                     "fillOpacity": 0.4,
                 },
                 tooltip=folium.GeoJsonTooltip(
-                    fields=list(
-                        features[0].get("properties", {}).keys()
-                    )[:5],
+                    fields=valid_fields,
                     sticky=True,
-                ) if features[0].get("properties") else None,
+                ) if valid_fields else None,
             ).add_to(feature_group)
 
         feature_group.add_to(map_object)
@@ -1173,38 +1197,8 @@ def add_ai_result_to_map(map_object, result):
 
 
 # =========================================================
-# ROUTE DISPLAY
+# AI ROUTE DISPLAY
 # =========================================================
-
-def normalize_route_coordinates(coordinates):
-
-    if not coordinates:
-        return []
-
-    first_x = coordinates[0][0]
-    first_y = coordinates[0][1]
-
-    if abs(first_x) > 180 or abs(first_y) > 90:
-
-        transformer = Transformer.from_crs(
-            "EPSG:32636",
-            "EPSG:4326",
-            always_xy=True,
-        )
-
-        result = []
-
-        for x, y in coordinates:
-            lon, lat = transformer.transform(x, y)
-            result.append([lat, lon])
-
-        return result
-
-    return [
-        [coordinate[1], coordinate[0]]
-        for coordinate in coordinates
-    ]
-
 
 def add_route_to_map(map_object, route, layers):
 
@@ -1314,6 +1308,266 @@ def add_route_to_map(map_object, route, layers):
 
 
 # =========================================================
+# TRUCK ROUTE HELPERS
+# =========================================================
+
+def sort_values(values):
+
+    return sorted(
+        values,
+        key=lambda value: (
+            0,
+            int(str(value))
+        ) if str(value).isdigit() else (
+            1,
+            str(value)
+        ),
+    )
+
+
+def get_location_layer(layers, location_name, route_mode):
+
+    normalized = str(location_name).strip().lower()
+
+    if any(
+        word in normalized
+        for word in ["sairafi", "الصيرفي"]
+    ):
+
+        if route_mode == "transfer":
+            station = layers.get("transfer_station")
+
+            if station is not None and not station.empty:
+                return station
+
+        station = layers.get("sairafi_station")
+
+        if station is not None and not station.empty:
+            return station
+
+        return layers.get("transfer_station")
+
+    if any(
+        word in normalized
+        for word in [
+            "municipality",
+            "nablus",
+            "البلدية",
+            "بلدية",
+        ]
+    ):
+        return layers.get("depot")
+
+    return None
+
+
+def add_location_marker(
+    map_object,
+    layers,
+    location_name,
+    marker_label,
+    route_mode,
+):
+
+    if not location_name:
+        return
+
+    frame = get_location_layer(
+        layers,
+        location_name,
+        route_mode,
+    )
+
+    if frame is None or frame.empty:
+        return
+
+    point = frame.geometry.iloc[0]
+
+    if point is None or point.is_empty:
+        return
+
+    if frame.crs is not None:
+        point_frame = gpd.GeoDataFrame(
+            geometry=[point],
+            crs=frame.crs,
+        ).to_crs("EPSG:4326")
+
+        point = point_frame.geometry.iloc[0]
+
+    if "sairafi" in str(location_name).lower() or "الصيرفي" in str(location_name):
+        color = "#a855f7"
+        symbol = "♻"
+    else:
+        color = "#16a34a"
+        symbol = "🏢"
+
+    icon = folium.DivIcon(
+        html=f"""
+        <div style="
+            width:34px;
+            height:34px;
+            border-radius:50%;
+            background:{color};
+            border:3px solid white;
+            box-shadow:0 1px 7px #111827;
+            display:flex;
+            align-items:center;
+            justify-content:center;
+            color:white;
+            font-size:16px;
+        ">{symbol}</div>
+        """,
+        icon_size=(34, 34),
+        icon_anchor=(17, 17),
+    )
+
+    folium.Marker(
+        location=[point.y, point.x],
+        icon=icon,
+        tooltip=f"{marker_label}: {location_name}",
+        popup=f"{marker_label}: {location_name}",
+    ).add_to(map_object)
+
+
+def add_truck_route_to_map(
+    map_object,
+    selected_route,
+    layers,
+    route_mode,
+):
+
+    if selected_route is None or selected_route.empty:
+        return
+
+    route = selected_route.iloc[0]
+    geometry = route.geometry
+
+    if geometry is None or geometry.is_empty:
+        return
+
+    route_frame = selected_route.copy()
+
+    if route_frame.crs is not None:
+        route_frame = route_frame.to_crs("EPSG:4326")
+
+    geometry = route_frame.geometry.iloc[0]
+
+    if geometry.geom_type == "LineString":
+        coordinates = list(geometry.coords)
+        route_points = [
+            [lat, lon]
+            for lon, lat in coordinates
+        ]
+
+    elif geometry.geom_type == "MultiLineString":
+        route_points = []
+
+        for line in geometry.geoms:
+            for lon, lat in line.coords:
+                route_points.append([lat, lon])
+
+    else:
+        return
+
+    if not route_points:
+        return
+
+    truck = route.get("truck", "")
+    wave = route.get("wave", "")
+    trip = route.get("trip", "")
+
+    if route_mode == "transfer":
+        line_color = "#a855f7"
+        layer_title = "رحلة نقل النفايات المحددة"
+    else:
+        line_color = "#f97316"
+        layer_title = "رحلة جمع النفايات المحددة"
+
+    properties = {
+        "الشاحنة": truck,
+        "الموجة": wave,
+        "الرحلة": trip,
+        "نقاط التوقف": route.get("stops", ""),
+        "المسافة (كم)": route.get("km", ""),
+        "المدة (دقيقة)": route.get("minutes", ""),
+    }
+
+    if route_mode == "transfer":
+
+        properties["نقطة البداية"] = route.get("start", "")
+        properties["محطة التفريغ"] = route.get("unload", "")
+        properties["وقت التفريغ (دقيقة)"] = route.get("unload_min", "")
+        properties["نقطة النهاية"] = route.get("end", "")
+
+    popup = make_popup(
+        properties,
+        f"الشاحنة {truck} - الموجة {wave} - الرحلة {trip}",
+    )
+
+    route_group = folium.FeatureGroup(
+        name=layer_title,
+        show=True,
+    )
+
+    folium.PolyLine(
+        route_points,
+        color=line_color,
+        weight=7,
+        opacity=0.95,
+        tooltip=(
+            f"Truck {truck} | Wave {wave} | "
+            f"Trip {trip} | {route.get('km', '')} km"
+        ),
+        popup=popup,
+    ).add_to(route_group)
+
+    route_group.add_to(map_object)
+
+    if route_mode == "transfer":
+
+        start_name = route.get("start", "")
+        unload_name = route.get("unload", "")
+        end_name = route.get("end", "")
+
+        add_location_marker(
+            map_object,
+            layers,
+            start_name,
+            "بداية الرحلة",
+            route_mode,
+        )
+
+        if unload_name:
+            add_location_marker(
+                map_object,
+                layers,
+                unload_name,
+                "محطة التفريغ",
+                route_mode,
+            )
+
+        add_location_marker(
+            map_object,
+            layers,
+            end_name,
+            "نهاية الرحلة",
+            route_mode,
+        )
+
+    else:
+
+        add_location_marker(
+            map_object,
+            layers,
+            "Nablus Municipality",
+            "بداية ونهاية الرحلة",
+            route_mode,
+        )
+
+    map_object.fit_bounds(route_points)
+
+
+# =========================================================
 # SELECTED BUILDING
 # =========================================================
 
@@ -1401,7 +1655,12 @@ def add_map_legend(map_object):
 
         <div style="margin:5px 0">
             <span style="color:#f97316">━</span>
-            مسارات الشاحنات
+            مسارات الجمع
+        </div>
+
+        <div style="margin:5px 0">
+            <span style="color:#a855f7">━</span>
+            مسارات النقل
         </div>
 
         <div style="margin:5px 0">
@@ -1412,6 +1671,11 @@ def add_map_legend(map_object):
         <div style="margin:5px 0">
             <span style="color:#16a34a">🏢</span>
             موقع البلدية
+        </div>
+
+        <div style="margin:5px 0">
+            <span style="color:#a855f7">♻</span>
+            محطة الصيرفي
         </div>
     </div>
     """
@@ -1431,6 +1695,8 @@ def build_map(
     route=None,
     map_result=None,
     selected_building=None,
+    truck_route=None,
+    truck_route_mode="collection",
 ):
 
     boundary = layers.get("boundary")
@@ -1479,7 +1745,17 @@ def build_map(
         show=False,
     ).add_to(map_object)
 
+    route_layer_to_hide = (
+        "collection_routes_transfer"
+        if truck_route_mode == "transfer"
+        else "collection_routes"
+    )
+
     for name in selected_layers:
+
+        # لا نعرض جميع الرحلات إذا كان المستخدم اختار رحلة محددة.
+        if truck_route is not None and name == route_layer_to_hide:
+            continue
 
         frame = layers.get(name)
 
@@ -1513,6 +1789,14 @@ def build_map(
         add_ai_result_to_map(
             map_object,
             map_result,
+        )
+
+    if truck_route is not None:
+        add_truck_route_to_map(
+            map_object,
+            truck_route,
+            layers,
+            truck_route_mode,
         )
 
     if selected_building is not None:
@@ -1756,6 +2040,348 @@ with st.sidebar:
 
 
 # =========================================================
+# TRUCK MANAGEMENT
+# =========================================================
+
+st.divider()
+
+st.markdown(
+    '<div class="section-label">TRUCK MANAGEMENT</div>',
+    unsafe_allow_html=True,
+)
+
+st.subheader("🚛 إدارة الشاحنات والرحلات")
+
+truck_route_frame = None
+truck_route_mode = "collection"
+
+# اختيار نوع المسارات
+route_mode_label = st.radio(
+    "نوع المسارات",
+    options=[
+        "جمع النفايات",
+        "نقل النفايات إلى محطة الصيرفي",
+    ],
+    horizontal=True,
+    key="truck_route_mode",
+)
+
+if route_mode_label == "جمع النفايات":
+
+    truck_route_mode = "collection"
+    routes_frame = layers.get("collection_routes")
+
+    st.caption(
+        "مسارات الجمع: الشاحنة تبدأ من البلدية، "
+        "تجمع النفايات من الأحياء، ثم تعود إلى البلدية."
+    )
+
+else:
+
+    truck_route_mode = "transfer"
+    routes_frame = layers.get("collection_routes_transfer")
+
+    st.caption(
+        "مسارات النقل: تعرض الرحلات التي تتضمن محطة الصيرفي "
+        "ونقاط البداية والنهاية حسب بيانات النقل."
+    )
+
+if routes_frame is not None and not routes_frame.empty:
+
+    required_columns = {
+        "truck",
+        "wave",
+        "trip",
+    }
+
+    if not required_columns.issubset(set(routes_frame.columns)):
+
+        st.error(
+            "بيانات المسارات لا تحتوي على أعمدة الشاحنة والموجة والرحلة."
+        )
+
+    else:
+
+        # ---------------------------------------------
+        # Truck selection
+        # ---------------------------------------------
+
+        truck_options = sort_values(
+            routes_frame["truck"]
+            .dropna()
+            .astype(str)
+            .unique()
+            .tolist()
+        )
+
+        selected_truck = st.selectbox(
+            "1. اختر رقم الشاحنة",
+            options=truck_options,
+            key=f"truck_selection_{truck_route_mode}",
+        )
+
+        truck_all_routes = routes_frame[
+            routes_frame["truck"].astype(str) == str(selected_truck)
+        ].copy()
+
+        # ---------------------------------------------
+        # Truck totals
+        # ---------------------------------------------
+
+        total_trips = len(truck_all_routes)
+
+        total_waves = (
+            truck_all_routes["wave"].nunique()
+            if "wave" in truck_all_routes.columns else 0
+        )
+
+        total_stops = (
+            pd.to_numeric(
+                truck_all_routes["stops"],
+                errors="coerce",
+            ).fillna(0).sum()
+            if "stops" in truck_all_routes.columns else 0
+        )
+
+        total_distance = (
+            pd.to_numeric(
+                truck_all_routes["km"],
+                errors="coerce",
+            ).fillna(0).sum()
+            if "km" in truck_all_routes.columns else 0
+        )
+
+        total_minutes = (
+            pd.to_numeric(
+                truck_all_routes["minutes"],
+                errors="coerce",
+            ).fillna(0).sum()
+            if "minutes" in truck_all_routes.columns else 0
+        )
+
+        st.markdown("**إحصائيات الشاحنة كاملة**")
+
+        c1, c2, c3, c4, c5 = st.columns(5)
+
+        c1.metric("عدد الرحلات", f"{total_trips:,}")
+        c2.metric("عدد الموجات", f"{total_waves:,}")
+        c3.metric("نقاط التوقف", f"{total_stops:,.0f}")
+        c4.metric("المسافة الكلية", f"{total_distance:,.2f} km")
+        c5.metric("الوقت الكلي", f"{total_minutes:,.1f} min")
+
+        # ---------------------------------------------
+        # Wave selection
+        # ---------------------------------------------
+
+        wave_options = sort_values(
+            truck_all_routes["wave"]
+            .dropna()
+            .astype(str)
+            .unique()
+            .tolist()
+        )
+
+        if wave_options:
+
+            selected_wave = st.selectbox(
+                "2. اختر الموجة (Wave)",
+                options=wave_options,
+                key=f"wave_selection_{truck_route_mode}_{selected_truck}",
+            )
+
+            wave_routes = truck_all_routes[
+                truck_all_routes["wave"].astype(str)
+                == str(selected_wave)
+            ].copy()
+
+            # -----------------------------------------
+            # Trip selection
+            # -----------------------------------------
+
+            trip_options = sort_values(
+                wave_routes["trip"]
+                .dropna()
+                .astype(str)
+                .unique()
+                .tolist()
+            )
+
+            if trip_options:
+
+                selected_trip = st.selectbox(
+                    "3. اختر الرحلة (Trip)",
+                    options=trip_options,
+                    key=(
+                        f"trip_selection_{truck_route_mode}_"
+                        f"{selected_truck}_{selected_wave}"
+                    ),
+                )
+
+                truck_route_frame = wave_routes[
+                    wave_routes["trip"].astype(str)
+                    == str(selected_trip)
+                ].copy()
+
+                # -------------------------------------
+                # Selected trip details
+                # -------------------------------------
+
+                if not truck_route_frame.empty:
+
+                    selected_row = truck_route_frame.iloc[0]
+
+                    st.markdown("---")
+                    st.markdown("**تفاصيل الرحلة المحددة**")
+
+                    d1, d2, d3, d4 = st.columns(4)
+
+                    d1.metric(
+                        "رقم الرحلة",
+                        str(selected_row.get("trip", "-")),
+                    )
+
+                    d2.metric(
+                        "نقاط التوقف",
+                        f"{float(selected_row.get('stops', 0) or 0):,.0f}",
+                    )
+
+                    d3.metric(
+                        "المسافة",
+                        f"{float(selected_row.get('km', 0) or 0):,.2f} km",
+                    )
+
+                    d4.metric(
+                        "المدة",
+                        f"{float(selected_row.get('minutes', 0) or 0):,.1f} min",
+                    )
+
+                    # ---------------------------------
+                    # Transfer itinerary details
+                    # ---------------------------------
+
+                    if truck_route_mode == "transfer":
+
+                        st.markdown("**خط سير الرحلة**")
+
+                        start_name = selected_row.get(
+                            "start",
+                            "غير محدد",
+                        )
+
+                        unload_name = selected_row.get(
+                            "unload",
+                            "غير محدد",
+                        )
+
+                        end_name = selected_row.get(
+                            "end",
+                            "غير محدد",
+                        )
+
+                        p1, p2, p3 = st.columns(3)
+
+                        p1.info(
+                            f"**نقطة البداية**\n\n{start_name}"
+                        )
+
+                        p2.info(
+                            f"**محطة التفريغ**\n\n{unload_name}"
+                        )
+
+                        p3.info(
+                            f"**نقطة النهاية**\n\n{end_name}"
+                        )
+
+                        unload_minutes = selected_row.get(
+                            "unload_min",
+                            0,
+                        )
+
+                        st.caption(
+                            f"وقت التفريغ في المحطة: "
+                            f"{unload_minutes} دقيقة"
+                        )
+
+                    else:
+
+                        st.info(
+                            "مسار الجمع: من البلدية إلى منطقة الجمع "
+                            "ثم العودة إلى البلدية."
+                        )
+
+                    # ---------------------------------
+                    # Selected truck route table
+                    # ---------------------------------
+
+                    display_columns = [
+                        column
+                        for column in [
+                            "wave",
+                            "trip",
+                            "stops",
+                            "km",
+                            "minutes",
+                            "start",
+                            "unload",
+                            "unload_min",
+                            "end",
+                        ]
+                        if column in truck_all_routes.columns
+                    ]
+
+                    display_table = truck_all_routes[
+                        display_columns
+                    ].copy()
+
+                    display_table = display_table.rename(
+                        columns={
+                            "wave": "الموجة",
+                            "trip": "رقم الرحلة",
+                            "stops": "نقاط التوقف",
+                            "km": "المسافة (كم)",
+                            "minutes": "المدة (دقيقة)",
+                            "start": "نقطة البداية",
+                            "unload": "محطة التفريغ",
+                            "unload_min": "وقت التفريغ",
+                            "end": "نقطة النهاية",
+                        }
+                    )
+
+                    st.markdown("**جميع رحلات الشاحنة المختارة**")
+
+                    st.dataframe(
+                        display_table,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                    st.success(
+                        f"تم اختيار الشاحنة {selected_truck} "
+                        f"والموجة {selected_wave} "
+                        f"والرحلة {selected_trip}. "
+                        "سيظهر المسار المحدد فقط على الخريطة."
+                    )
+
+            else:
+                st.warning("لا توجد رحلات في هذه الموجة.")
+
+        else:
+            st.warning("لا توجد موجات لهذه الشاحنة.")
+
+else:
+
+    if truck_route_mode == "transfer":
+        st.warning(
+            "لم يتم العثور على مسارات النقل. "
+            "تأكد من وجود nablus_transfer_routes.gpkg."
+        )
+    else:
+        st.warning(
+            "لم يتم العثور على مسارات الجمع في nablus.gpkg."
+        )
+
+
+# =========================================================
 # MAIN DASHBOARD LAYOUT
 # =========================================================
 
@@ -1819,11 +2445,13 @@ with map_column:
         )
 
     map_object = build_map(
-        layers,
-        selected_layers,
-        route,
-        map_result,
-        st.session_state.selected_building,
+        layers=layers,
+        selected_layers=selected_layers,
+        route=route,
+        map_result=map_result,
+        selected_building=st.session_state.selected_building,
+        truck_route=truck_route_frame,
+        truck_route_mode=truck_route_mode,
     )
 
     map_data = st_folium(
