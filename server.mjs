@@ -9,6 +9,7 @@ import { shortestRoad } from './local-routing.mjs';
 import { areaSummary, areaRoute, areaDisposal, nearestGraphNode, shortestPathBetweenPoints, shortestPathFromStreetToArea, shortestPathBetweenNodes } from './zones.mjs';
 import {getProgress,updateProgress} from './progress.mjs';
 import {structuralPlan} from './structural-plan.mjs';
+import {newGarbageAreas} from './mining.mjs';
 const root = fileURLToPath(new URL('./dist/', import.meta.url));
 const mime = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.json': 'application/json' };
 // Rules adapted from the project assistant prompt in ai_assistant/app.py,
@@ -33,6 +34,7 @@ const SYSTEM_PROMPT = `
 12. تستطيع عرض أي شيء على الخريطة بالأدوات: المناطق (get_service_areas)، مسار منطقة (get_area_collection_route)، مسار شاحنة (get_truck_route)، أقصر طريق بين عقدتين (find_shortest_route)، أقصر طريق من شارع إلى منطقة (shortest_path_from_street_to_area)، أقصر طريق بين نقطتين (shortest_path_between_points)، أقرب عقدة إلى نقطة (nearest_road_node)، مواقع الحاويات (get_bin_sites)، مقارنة التغطية (compare_coverage)، وجهات التفريغ (get_disposal_destinations). الخريطة ترسم نتيجة الأداة تلقائيًا، فاذكر ما عرضته بجملة واحدة.
 14. إذا ذكر المستخدم "موقع البداية" أو "نقطة البداية"، فاستخدم find_shortest_route مع عقدة البداية (من الملاحظة في السؤال) كـ startNode وعقدة المنطقة (nearestNode من get_service_areas) كـ endNode. لا تسأل المستخدم عن العقد؛ الملاحظة تعطيك عقدة البداية. إذا لم يحدد المستخدم نقطة بداية، أخبره أن يحدد نقطة بداية على الخريطة أولاً.
 13. أنت تخطط وتنفذ، لا ترفض مهمة. إذا طلب المستخدم عدد مناطق أو ساعات وردية أو ورديات في اليوم أو سعة شاحنة أو حاوية مختلفة، أعد استدعاء الأداة بهذه القيم ونفّذ الطلب ثم اعرض النتيجة الجديدة على الخريطة. مثال: «قسّم المدينة على 30 منطقة» أو «ماذا لو كانت الوردية 6 ساعات».
+15. عند السؤال عن مناطق النفايات الجديدة أو عن التنقيب بقواعد الاقتران، استخدم get_new_garbage_areas. اذكر أنها منطقتان داخل نابلس اختيرتا بقواعد الاقتران من بيانات المشروع.
 `;
 
 // Map commands for the front end, taken from the tool that produced them.
@@ -45,6 +47,7 @@ function mapFor(name, result) {
     return { layer: 'area-route', route: result.geometry, areas: [{ id: result.area, name: result.name, polygon: result.polygon }] };
   }
   if (name === 'get_disposal_destinations') return { layer: 'destinations' };
+  if (name === 'get_new_garbage_areas') return { layer: 'garbage', areas: result.areas };
   if (name === 'find_shortest_route' && result.geojson?.geometry) {
     return { layer: 'line', geometry: result.geojson.geometry, km: result.km };
   }
@@ -69,7 +72,7 @@ const MODEL_TOOLS = new Set([
   'get_container_summary', 'get_daily_status', 'get_disposal_destinations',
   'get_layer_catalogue', 'verify_truck_route', 'get_truck_route', 'get_bin_sites',
   'find_shortest_route', 'compare_coverage', 'shortest_path_from_street_to_area',
-  'shortest_path_between_points', 'nearest_road_node',
+  'shortest_path_between_points', 'nearest_road_node', 'get_new_garbage_areas',
 ]);
 // Small models sometimes print the tool call as text. Read it and run it.
 function parseToolText(content) {
@@ -108,6 +111,17 @@ function modelResult(name, result) {
   if (name === 'get_area_collection_route') {
     const { geometry, polygon, ...short } = result;
     return short;
+  }
+  if (name === 'get_new_garbage_areas') {
+    return {
+      ruleCount: result.ruleCount,
+      hotspots: result.hotspots,
+      rules: result.rules.slice(0, 5),
+      areas: result.areas.map((area) => {
+        const { polygon, cell, ...rest } = area;
+        return rest;
+      }),
+    };
   }
   if (name === 'verify_truck_route') {
     return {
@@ -210,6 +224,9 @@ export async function handleRequest(req,res) {
       } catch (error) {
         return json({ error: error.message }, 502);
       }
+    }
+    if (req.method === 'GET' && url.pathname === '/api/garbage-areas') {
+      return json(newGarbageAreas());
     }
     if (req.method === 'GET' && url.pathname === '/api/streets') {
       const data = JSON.parse(readFileSync('data/streets.json', 'utf8'));

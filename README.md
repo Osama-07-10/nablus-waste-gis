@@ -173,9 +173,25 @@ Data files are not in the repository. The scripts generate them. The Overture do
 - **Capacity**: each intersection goes to its nearest chosen site (multi-source Dijkstra). Bins = ceil(waste × days between collections ÷ bin capacity).
 - **Routing**: shortest path distance matrix, nearest-neighbour tour improved with 2-opt, then split into trips by truck capacity. These are heuristics and do not guarantee optimal routes.
 
+## Two new waste areas (association rule mining)
+
+`mining.mjs` adds two new waste areas inside Nablus. It uses Apriori association rules on the 1,249 populated 100 m grid cells from `data/pop_grid.json` (PCBS 2026 population), with items for waste level, land use from the approved structural plan (GeoMOLG, MoLG), road access, container access, and city zone. Waste is population times 1.524 kg/person/day, the ratio from the project bin sites. Parameters: minimum support 1.5%, minimum confidence 45%, minimum lift 1.2, itemsets up to 3 items.
+
+Example mined rules: `commercial + next to road -> high waste` (confidence 61.3%, lift 2.45) and `commercial -> high waste` (confidence 56.4%, lift 2.25). Cells that match high-waste rules are waste hotspots.
+
+The two areas are state land only (no housing, parks or streets), within 300 m of a road node, at least 800 m from the Sayrafi transfer station and Zahrat al-Finjan landfill, and at least 1.2 km apart:
+
+| Area | Location | Served people (700 m) | Served waste (700 m) |
+|---|---|---|---|
+| 1 | East Nablus, near Tal'at al-Rahibat Street | 7,190 | 10,963 kg/day |
+| 2 | West Nablus, near Tal'at Alaa al-Din Street | 5,027 | 7,665 kg/day |
+
+The map draws a 150 m planning outline around each selected cell, kept inside the Nablus boundary. The outline is a planning shape around a data-selected cell, not a cadastral parcel. The API is `GET /api/garbage-areas`; the MCP tool is `get_new_garbage_areas`.
+
 ## Data sources and assumptions
 
 - **Population**: [PCBS](https://www.pcbs.gov.ps) projected mid-year population by locality, 2026.
+- **Structural plan land use**: GeoMOLG, Palestinian Ministry of Local Government, approved urban master plans (data/structural_plan.json, retrieved 2026-12-14).
 - **Waste per person**: 1 kg/day, the PCBS West Bank average. Nablus as a city may be higher, so the results include 1.5 kg as a sensitivity case.
 - **Container use**: 94.7% of housing units use the nearest container (PCBS 2017 census, West Bank).
 - **To verify with the municipality**: bin size (1,100 L assumed in `04_capacity.py`), waste density (184 kg/m³ assumed for the 1 m³ containers), truck capacity (6,000 kg assumed), collection schedule, depot location.

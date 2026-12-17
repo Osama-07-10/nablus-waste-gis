@@ -3,6 +3,7 @@ import { layerCatalogue } from './layer-info.mjs';
 import { loadLayer } from './plan-data.mjs';
 import { scheduleTrips, dailyStatus } from './operations.mjs';
 import { areaSummary, areaRoute, fleetRequirement, nearestGraphNode, shortestPathBetweenPoints, shortestPathFromStreetToArea } from './zones.mjs';
+import { newGarbageAreas } from './mining.mjs';
 
 export { loadLayer };
 export const places = {
@@ -33,6 +34,7 @@ export const tools = [
   { name: 'compare_coverage', description: 'Compare two counts of proposed sites using the existing cumulative coverage model at 150 metres on the project road network. Counts must be from 1 up to the size of the current plan.', inputSchema: {type:'object',properties:{first:{type:'integer',minimum:1,maximum:coverage.length},second:{type:'integer',minimum:1,maximum:coverage.length}},required:['first','second'],additionalProperties:false} },
   { name: 'verify_truck_route', description: 'Verify directed road connectivity from depot through consecutive stops for a truck. Use whenever asked to check or confirm the truck route. Specify wave and trip together to check one trip, or omit both to check all trips.', inputSchema: {type:'object',properties:{truck:{type:'integer',minimum:1,maximum:52},wave:{type:'integer',minimum:1},trip:{type:'integer',minimum:1}},required:['truck'],additionalProperties:false} },
   { name: 'get_disposal_destinations', description: 'Get the Sayrafi transfer station and Zahrat al-Finjan landfill.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+  { name: 'get_new_garbage_areas', description: 'Get the two new waste areas inside Nablus, selected with association rule mining (Apriori) on population grid cells, land use from the structural plan, road access and bin sites. Returns the mined rules, high-waste hotspots and the two area records with map polygons. Use it when asked about the new waste areas or about mining.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
   { name: 'get_container_summary', description: 'Get container counts, estimated population and daily waste for Nablus. Use it for totals and general figures.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
   { name: 'get_route_summary', description: 'Get summary statistics of the current planned collection plan: trips, stops, distance in km, bins and waste in kg.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
   { name: 'get_daily_status', description: 'Get the recorded stop status of the current plan: counts of done, blocked and remaining stops, with the recorded rows.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
@@ -49,6 +51,7 @@ export const tools = [
 export function callTool(name, args = {}) {
   if (name === 'verify_truck_route') return verifyTruckRoute(args);
   if (name === 'get_disposal_destinations') return places;
+  if (name === 'get_new_garbage_areas') return newGarbageAreas();
   if (name === 'get_container_summary') {
     return {
       containers: containers.length,

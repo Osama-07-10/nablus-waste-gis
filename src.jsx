@@ -85,6 +85,7 @@ const mapLayers = [
   ['route','خط الجولة','#086aab'],['stops','وقفات الجمع','#017a91'],
   ['calculated','المسار المحسوب','#7946a4'],['destinations','وجهات التفريغ','#865825'],
   ['areas','مناطق الخدمة','#b4472b'],['area-route','مسار المنطقة','#0f766e'],
+  ['garbage','مناطق النفايات الجديدة','#c2410c'],
 ];
 function extent(points,pad=45){
   const coords=points.map(xy);
@@ -161,8 +162,11 @@ function App(){
   const [planTry,setPlanTry] = useState(0);
   const [base,setBase] = useState(150);
   const [comparison,setComparison] = useState(200);
+  const [waste,setWaste] = useState(null);
+  const [wasteError,setWasteError] = useState('');
   useEffect(()=>{api('places').then(setPlaces).catch(()=>{});},[]);
   useEffect(()=>{api('areas').then(data=>setAreas(data.areas)).catch(()=>{});},[]);
+  useEffect(()=>{api('garbage-areas').then(setWaste).catch(e=>setWasteError(e.message));},[]);
   useEffect(()=>{
     if(hidden.structural||plan||planBusy) return;
     setPlanBusy(true);setPlanError('');
@@ -317,6 +321,10 @@ function App(){
       } else if(result.map?.layer==='destinations'){
         setTab('transfer');resetMap('transfer');show('destinations');
         setView(extent(Object.values(places).map(p=>p.point)));
+      } else if(result.map?.layer==='garbage'){
+        setTab('planning');show('garbage');
+        const list=result.map.areas||[];
+        if(list.length)setView(extent(list.flatMap(a=>lines(a.polygon).flat()),160));
       }
       else if(result.map?.layer){
         setTab('planning');setLayer(result.map.layer==='coverage'?'coverage':'sites');resetMap();
@@ -421,6 +429,8 @@ function App(){
             {visible('roads') && roads.map((p,i)=><polyline key={i} points={line(p)} className="road"/>)}
             {visible('structural') && planZones && planZones.filter(z=>z.box[0]<view[0]+view[2]&&z.box[2]>view[0]&&z.box[1]<view[1]+view[3]&&z.box[3]>view[1]).map(z=><polygon key={'plan'+z.id} points={pxLine(z.ring)} data-identify="" className="plan-zone" style={{fill:z.color,stroke:z.color}}
               onClick={()=>setInfo([z.name, number(z.dunum)+' دونم'+(z.year?' · مصدق '+z.year:'')])}><title>{z.name}</title></polygon>)}
+            {visible('garbage') && waste?.areas?.map(a=>lines(a.polygon).map((p,i)=><polygon key={'garbage'+a.id+'-'+i} points={line(p)} data-identify="" className="waste-area" onClick={()=>setInfo([a.name,number(a.servedPopulation)+' نسمة · '+number(a.servedWasteKgDay)+' كغم/يوم ضمن '+number(a.serviceRadiusM)+' م · '+a.landUse])}><title>{a.name}</title></polygon>))}
+            {visible('garbage') && waste?.areas?.map(a=>{const [cx,cy]=xy(a.center);return <g key={'garbage-label'+a.id}><circle cx={cx} cy={cy} r={5} className="waste-dot"><title>{a.name}</title></circle><text x={cx} y={cy-7} textAnchor="middle" className="waste-label">منطقة نفايات {number(a.id)}</text></g>;})}
             {visible('areas') && areas.filter(a=>areaShown(a.id)).map(a=>lines(a.polygon.geometry).map((p,i)=><polygon key={'area'+a.id+'-'+i} points={line(p)} data-area={a.id} className={areaPick===a.id?'area picked':'area'} style={{fill:areaColor(a.id),stroke:areaColor(a.id)}} onClick={()=>pickArea(a.id)}><title>{a.name}</title></polygon>))}
             {visible('area-route') && areaPath && lines(areaPath).map((p,i)=><polyline key={'arc'+i} points={line(p)} className="area-route-casing"/>)}
             {visible('area-route') && areaPath && lines(areaPath).map((p,i)=><polyline key={'ar'+i} points={line(p)} className={track && i<trackStep?'area-route done':'area-route'}/>)}
@@ -502,6 +512,19 @@ function App(){
             const assignedRoute=routes.features.find(f=>tripKey(f.properties)===tripKey(assigned));
             setView(extent(lines(assignedRoute.geometry).flat()));
           }}>افتح جولة الموقع المختار</button>}
+          <div className="next waste-panel">
+            <h3>مناطق النفايات الجديدة (تنقيب الاقتران)</h3>
+            {waste ? <>
+              <p>{number(waste.areas.length)} مناطق داخل نابلس، اختيرت بقواعد الاقتران (Apriori) من {number(waste.transactions)} خلية سكان.</p>
+              {waste.areas.map(a=><p key={a.id}><b>{a.name}</b><br/><small>{number(a.servedPopulation)} نسمة · {number(a.servedWasteKgDay)} كغم/يوم ضمن {number(a.serviceRadiusM)} م · {a.landUse} · طريق {number(a.roadMetres)} م · أقرب منشأة: {a.nearestExisting.name} ({number(a.nearestExisting.metres)} م)</small></p>)}
+              <button className="wide" onClick={()=>{show('garbage');setView(extent(waste.areas.flatMap(a=>lines(a.polygon).flat()),160));}}>أظهر المنطقتين على الخريطة</button>
+              <details><summary>قواعد الاقتران ({number(waste.rules.length)})</summary>
+                <ol>{waste.rules.slice(0,6).map((r,i)=><li key={i}><small>{r.antecedent.join(' + ')} ← {r.consequent.join(' + ')} · ثقة {number(r.confidencePercent)}٪ · رفع {number(r.lift)}</small></li>)}</ol>
+                <small>الثقة = احتمال النتيجة عند تحقق الشرط. الرفع = قوة الارتباط. طرق Apriori على خلايا ١٠٠ م. الخلايا الساخنة: {number(waste.hotspots.cells)} خلية ({number(waste.hotspots.wasteKgDay)} كغم/يوم).</small>
+              </details>
+              <small>المصدر: شبكة السكان PCBS، الحاويات المخططة، المخطط الهيكلي GeoMOLG، شبكة الطرق OSM. النطاق حول الخلية ١٥٠ م.</small>
+            </> : <small>{wasteError||'جاري حساب مناطق النفايات…'}</small>}
+          </div>
           <button className="wide" disabled={areaBusy} onClick={showAreas}>{areaBusy?'جاري التقسيم…':'قسّم المدينة إلى مناطق خدمة'}</button>
           {areas.length>0&&<p>{number(areas.length)} منطقة خدمة · {number(areas.reduce((s,a)=>s+(a.containers||0),0))} حاوية · {number(areas.reduce((s,a)=>s+(a.trucksAlone||0),0))} شاحنة إذا كان لكل منطقة شاحنة.</p>}
           {areas.length>0&&<div className="next">
