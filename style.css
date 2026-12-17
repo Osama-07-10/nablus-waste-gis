@@ -84,3 +84,13 @@ nav button.current{background:#d8efe6;color:#113b39}
 .waste-dot{fill:#c2410c;stroke:#fff;stroke-width:2;pointer-events:none}
 .waste-label{font:bold 11px Arial;fill:#7c2d12;stroke:#fff;stroke-width:3px;paint-order:stroke;pointer-events:none}
 .waste-panel{border-top:1px solid var(--line);padding-top:.55rem;margin-top:.55rem}
+.governorate{fill:none;stroke:#475569;stroke-width:2;stroke-dasharray:9 5;vector-effect:non-scaling-stroke;pointer-events:none;opacity:.75}
+.waste-item{border:1px solid var(--line);border-radius:8px;padding:.45rem .55rem;margin:.45rem 0;background:#fffaf7}
+.waste-item b{font-size:.82rem}
+.waste-item>small{font-size:.68rem;margin:.2rem 0}
+.criteria-list{list-style:none;padding:0;margin:.3rem 0;font-size:.68rem}
+.criteria-list li{margin:.18rem 0;line-height:1.35}
+.criteria-list li.pass{color:#166534}
+.criteria-list li.fail{color:#b91c1c}
+.criteria-list a{color:#126667}
+.why-btn{margin-top:.3rem;font-size:.72rem;padding:.28rem .55rem}

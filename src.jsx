@@ -9,6 +9,7 @@ import roads from './data/roads.json';
 import depot from './data/depot.json';
 import proposed from './data/planned_coverage.json';
 import population from './data/pop_grid.json';
+import governorate from './data/nablus_governorate.json';
 import './style.css';
 
 const initialPlaces = {transfer:{name:'محطة الصيرفي',point:[35.30566,32.23814]},landfill:{name:'مكب زهرة الفنجان',point:[35.207831,32.379858]}};
@@ -79,14 +80,16 @@ function RouteEnds({geometry}){
 }
 const initialView = extent([[35.210,32.198],[35.325,32.255]]);
 const mapLayers = [
+  ['governorate','حدود محافظة نابلس','#64748b'],
   ['boundary','حدود نابلس','#7a8a7c'],['structural','المخطط الهيكلي · استخدامات الأرض','#5b6f9c'],
   ['population','كثافة السكان التقديرية','#e19749'],
   ['roads','شبكة الطرق','#a2a89f'],['sites','الحاويات المقترحة','#247f72'],
   ['route','خط الجولة','#086aab'],['stops','وقفات الجمع','#017a91'],
   ['calculated','المسار المحسوب','#7946a4'],['destinations','وجهات التفريغ','#865825'],
   ['areas','مناطق الخدمة','#b4472b'],['area-route','مسار المنطقة','#0f766e'],
-  ['garbage','مناطق النفايات الجديدة','#c2410c'],
+  ['garbage','مناطق النفايات الكلية الجديدة','#c2410c'],
 ];
+const coverNames = {open_unmapped:'أرض مفتوحة',scrub:'شجيرات حرجية',quarry:'محجر',industrial:'صناعي',agriculture:'زراعي'};
 function extent(points,pad=45){
   const coords=points.map(xy);
   if(!coords.length)return initialView;
@@ -294,9 +297,13 @@ function App(){
     }catch(e){setProblem(e.message);}finally{setAreaBusy(false);}
   }
   async function ask(e){
-    e.preventDefault();setBusy(true);setAnswer('');
+    e.preventDefault();
+    return runAsk(question);
+  }
+  async function runAsk(text){
+    setBusy(true);setAnswer('');
     try{
-      const result=await api('assistant',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question,startNode,startCoord})});
+      const result=await api('assistant',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:text,startNode,startCoord})});
       setAnswer(result.answer);
       if(result.map?.truck){
         selectTruck(result.map.truck,result.map.wave,result.map.trip);
@@ -419,6 +426,7 @@ function App(){
         <div className="map-workspace">
           <svg viewBox={view.join(' ')} aria-label="خريطة طبقات نابلس" onPointerDown={startPan} onPointerMove={pan} onClick={mapClick} onLostPointerCapture={()=>{drag.current=null;}}>
             <StreetMap view={view}/>
+            {visible('governorate') && governorate.features.flatMap(f=>lines(f.geometry)).map((p,i)=><polygon key={'gov'+i} points={line(p)} className="governorate"/>)} 
             {visible('boundary') && boundary.features.flatMap(f=>lines(f.geometry)).map((p,i)=><polygon key={i} points={line(p)} className="boundary"/>)}
             {visible('population') && population.features.filter(f=>f.properties.pop>0).map(f=>{
               const count=f.properties.pop;
@@ -513,16 +521,28 @@ function App(){
             setView(extent(lines(assignedRoute.geometry).flat()));
           }}>افتح جولة الموقع المختار</button>}
           <div className="next waste-panel">
-            <h3>مناطق النفايات الجديدة (تنقيب الاقتران)</h3>
+            <h3>مناطق النفايات الكلية الجديدة (طمر وحرق مرخص)</h3>
             {waste ? <>
-              <p>{number(waste.areas.length)} مناطق داخل نابلس، اختيرت بقواعد الاقتران (Apriori) من {number(waste.transactions)} خلية سكان.</p>
-              {waste.areas.map(a=><p key={a.id}><b>{a.name}</b><br/><small>{number(a.servedPopulation)} نسمة · {number(a.servedWasteKgDay)} كغم/يوم ضمن {number(a.serviceRadiusM)} م · {a.landUse} · طريق {number(a.roadMetres)} م · أقرب منشأة: {a.nearestExisting.name} ({number(a.nearestExisting.metres)} م)</small></p>)}
-              <button className="wide" onClick={()=>{show('garbage');setView(extent(waste.areas.flatMap(a=>lines(a.polygon).flat()),160));}}>أظهر المنطقتين على الخريطة</button>
-              <details><summary>قواعد الاقتران ({number(waste.rules.length)})</summary>
+              <p>{number(waste.areas.length)} مناطق داخل محافظة نابلس، اختيرت بقواعد الاقتران (Apriori) وبشروط من مصادر فلسطينية ومنشورة. الموقع للطمر الصحي والحرق الخاضع للرقابة، والحرق المكشوف ممنوع.</p>
+              {waste.areas.map(a=><div key={a.id} className="waste-item">
+                <b>{a.name}</b>
+                <small>{number(a.distanceToNablusKm)} كم من مدينة نابلس · {coverNames[a.landCover]||a.landCover} · الميل {number(a.slopePercent)}٪ · البعد عن السكن {number(a.builtUpM)} م · عن الطريق الرئيسي {number(a.mainRoadM)} م · الأرض {number(a.areaHectares)} هكتار</small>
+                <details><summary>الشروط المقاسة والمصادر</summary>
+                  <ul className="criteria-list">{a.criteria.map(c=><li key={c.id} className={c.pass?'pass':'fail'}>{c.pass?'✓':'✗'} {c.label}: {c.measured} {c.unit} — المطلوب {c.requirement} <small>({c.sourceShort})</small></li>)}</ul>
+                  {a.matchedRules?.length>0&&<small>قواعد الاقتران المطابقة: {a.matchedRules.join('؛ ')}</small>}
+                </details>
+                <button className="why-btn" onClick={()=>{const q='لماذا اخترت '+a.name+'؟';setQuestion(q);runAsk(q);}} disabled={busy}>اسأل المساعد: لماذا هذه المنطقة؟</button>
+              </div>)}
+              <button className="wide" onClick={()=>{show('garbage','governorate');setView(extent([...waste.areas.flatMap(a=>lines(a.polygon).flat()),...governorate.features.flatMap(f=>lines(f.geometry)).flat()],60));}}>أظهر المنطقتين وحدود المحافظة</button>
+              <details><summary>أهم قواعد الاقتران (من {number(waste.ruleCount)})</summary>
                 <ol>{waste.rules.slice(0,6).map((r,i)=><li key={i}><small>{r.antecedent.join(' + ')} ← {r.consequent.join(' + ')} · ثقة {number(r.confidencePercent)}٪ · رفع {number(r.lift)}</small></li>)}</ol>
-                <small>الثقة = احتمال النتيجة عند تحقق الشرط. الرفع = قوة الارتباط. طرق Apriori على خلايا ١٠٠ م. الخلايا الساخنة: {number(waste.hotspots.cells)} خلية ({number(waste.hotspots.wasteKgDay)} كغم/يوم).</small>
+                <small>الثقة = احتمال النتيجة عند تحقق الشرط. الرفع = قوة الارتباط. طرق Apriori على الخلايا المرشحة ({number(waste.transactions)} خلية ٥٠٠ م). الخلايا عالية الأولوية: {number(waste.highPriority?.cells ?? 0)}.</small>
               </details>
-              <small>المصدر: شبكة السكان PCBS، الحاويات المخططة، المخطط الهيكلي GeoMOLG، شبكة الطرق OSM. النطاق حول الخلية ١٥٠ م.</small>
+              <details><summary>المصادر والشروط القانونية</summary>
+                <ul className="criteria-list">{waste.sources.map(s=><li key={s.id}><a href={s.url} target="_blank" rel="noreferrer">{s.short}</a> — {s.org} ({s.year}) <small>{s.type}</small></li>)}</ul>
+                <small>الأرقام العددية (1500 م عن السكن، 100 م عن الأودية، 360 م عن الآبار والينابيع، 300 م عن الآثار، 500 م إلى 3 كم عن الطريق الرئيسي، الميل حتى 15٪) شروط نموذج منشور في الضفة الغربية وليست قانونًا وطنيًا موحدًا. المشروع يحتاج تقييم أثر بيئي وموافقة سلطة جودة البيئة. لا يوجد موقع مناسب داخل حدود مدينة نابلس (13.9 كم²) لأن أبعد أرض مفتوحة فيها تبعد 200 م فقط عن الأبنية.</small>
+              </details>
+              <small>المصدر: OpenStreetMap (المباني والطرق والأودية والآبار والينابيع والمحميات والآثار واستخدام الأرض)، حدود محافظة نابلس من OSM، الارتفاع والميل من Open-Meteo/Copernicus DEM، والشروط من المصادر المذكورة. النطاق التخطيطي دائرة نصف قطرها {number(waste.parameters?.planningRadiusM ?? 400)} م داخل المحافظة.</small>
             </> : <small>{wasteError||'جاري حساب مناطق النفايات…'}</small>}
           </div>
           <button className="wide" disabled={areaBusy} onClick={showAreas}>{areaBusy?'جاري التقسيم…':'قسّم المدينة إلى مناطق خدمة'}</button>

@@ -1,53 +1,52 @@
-// Association rule mining (Apriori) for waste generation in Nablus, and two
-// new waste areas inside the city chosen with the mined rules.
+// Two new total waste areas (sanitary landfill + controlled burning) inside
+// Nablus Governorate, selected with Apriori association rules and verified
+// Palestinian / West Bank siting conditions.
 //
-// Data used (all real project layers):
-// - data/pop_grid.json: PCBS 2026 population distributed over 100 m cells.
-// - data/allocated_sites.json: planned bin sites with population and kg/day.
-// - data/structural_plan.json: approved land-use zones from GeoMOLG (MoLG).
-// - data/drive-graph.json: city road nodes from OpenStreetMap.
-// - data/streets.json: street names from OpenStreetMap.
+// Candidate cells come from tools/build_waste_siting.py (real OpenStreetMap
+// extract, Nablus Governorate boundary, Open-Meteo/Copernicus elevation).
+// Conditions and sources live in knowledge.mjs and are shown to the LLM via
+// RAG so it can explain why each area was chosen.
 import { readFileSync } from 'node:fs';
+import { SOURCES } from './knowledge.mjs';
 
 const load = (name) => JSON.parse(readFileSync(new URL('./data/' + name + '.json', import.meta.url), 'utf8'));
+const siting = load('waste_siting');
+const governorate = load('nablus_governorate');
+const candidates = siting.candidates;
+const places = siting.places;
+
+const ARABIC = /[\u0600-\u06FF]/;
+const arabicPlaces = places.filter((place) => ARABIC.test(place.name));
+const NABLUS = [35.256, 32.221];
 const round = (value, digits = 1) => Number(value.toFixed(digits));
-
-const popGrid = load('pop_grid').features;
-const siteFeatures = load('allocated_sites').features;
-const planFeatures = load('structural_plan').features;
-const boundary = load('boundary').features[0].geometry;
-const roadNodes = Object.entries(load('drive-graph').nodes);
-const streetList = load('streets').streets;
-const planSource = (() => {
-  try {
-    const doc = load('structural_plan');
-    return { source: doc.source, retrieved: doc.retrieved };
-  } catch { return { source: 'GeoMOLG', retrieved: null }; }
-})();
-
-// Existing disposal places of the project. The new areas stay away from them.
-const EXISTING = [
-  { name: 'محطة الصيرفي', point: [35.30566, 32.23814] },
-  { name: 'مكب زهرة الفنجان', point: [35.207831, 32.379858] },
-];
-
-// kg/day per person, taken from the project bin sites (1.4 x 0.947 x 1.15).
-const kgFactor = (() => {
-  const pop = siteFeatures.reduce((sum, f) => sum + (f.properties.pop || 0), 0);
-  const kg = siteFeatures.reduce((sum, f) => sum + (f.properties.kg_day || 0), 0);
-  return pop ? kg / pop : 1.5244;
-})();
 
 const METRE_LAT = 111320;
 const metreLon = (lat) => METRE_LAT * Math.cos(lat * Math.PI / 180);
 function distance(a, b) {
   return Math.hypot((b[0] - a[0]) * metreLon(b[1]), (b[1] - a[1]) * METRE_LAT);
 }
+function nearestArabicPlace(point) {
+  let best = null;
+  let bestMetres = Infinity;
+  for (const place of arabicPlaces) {
+    const d = distance(point, [place.lon, place.lat]);
+    if (d < bestMetres) { bestMetres = d; best = place; }
+  }
+  return { name: best?.name ?? null, metres: best ? Math.round(bestMetres) : null };
+}
+const compass = ['الشرق', 'الشمال الشرقي', 'الشمال', 'الشمال الغربي', 'الغرب', 'الجنوب الغربي', 'الجنوب', 'الجنوب الشرقي'];
+function direction(lon, lat) {
+  const dx = (lon - NABLUS[0]) * metreLon(lat);
+  const dy = (lat - NABLUS[1]) * METRE_LAT;
+  const angle = (Math.atan2(dy, dx) * 180 / Math.PI + 360) % 360;
+  return compass[Math.round(angle / 45) % 8];
+}
 
-const boundaryRings = boundary.type === 'Polygon' ? boundary.coordinates : boundary.coordinates.flat();
-function insideBoundary(lon, lat) {
+const governorateGeometry = governorate.features[0].geometry;
+const govRings = governorateGeometry.type === 'Polygon' ? governorateGeometry.coordinates : governorateGeometry.coordinates.flat();
+function insideGovernorate(lon, lat) {
   let inside = false;
-  for (const ring of boundaryRings) {
+  for (const ring of govRings) {
     for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
       const [xi, yi] = ring[i];
       const [xj, yj] = ring[j];
@@ -56,140 +55,55 @@ function insideBoundary(lon, lat) {
   }
   return inside;
 }
-function ringContains(ring, lon, lat) {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [xi, yi] = ring[i];
-    const [xj, yj] = ring[j];
-    if ((yi > lat) !== (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
-}
-function pointInGeometry(geometry, lon, lat) {
-  const rings = geometry.type === 'Polygon' ? geometry.coordinates : geometry.coordinates.flat();
-  let inside = false;
-  for (const ring of rings) if (ringContains(ring, lon, lat)) inside = !inside;
-  return inside;
-}
-
-// Land-use classes grouped from the Arabic GeoMOLG names.
-function landGroup(name) {
-  if (/اراضي دولة/.test(name)) return 'أراضي دولة';
-  if (/صناع|حرفي|محاجر/.test(name)) return 'صناعي وحرفي';
-  if (/مباني عامة|سفارات|محطة تنقية|مواقف/.test(name)) return 'مباني عامة وخدمات';
-  if (/تجاري/.test(name)) return 'تجاري';
-  if (/سكن|البلدة القديمة|مخيمات/.test(name)) return 'سكني';
-  if (/زراع|خضراء|حديقة|حرم|واد/.test(name)) return 'زراعي ومفتوح';
-  if (/شارع/.test(name)) return 'شوارع';
-  return 'أخرى';
-}
-
-// Structural plan zones with bounding boxes, so point lookup stays fast.
-const zones = planFeatures.map((f) => {
-  const rings = f.geometry.type === 'Polygon' ? f.geometry.coordinates : f.geometry.coordinates.flat();
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const [x, y] of rings[0]) {
-    if (x < x0) x0 = x; if (x > x1) x1 = x;
-    if (y < y0) y0 = y; if (y > y1) y1 = y;
-  }
-  return { name: f.properties.land_use || 'غير محدد', geometry: f.geometry, box: [x0, y0, x1, y1] };
-});
-function zoneAt(lon, lat) {
-  for (const zone of zones) {
-    const [x0, y0, x1, y1] = zone.box;
-    if (lon < x0 || lon > x1 || lat < y0 || lat > y1) continue;
-    if (pointInGeometry(zone.geometry, lon, lat)) return zone;
-  }
-  return null;
-}
-
-// Street nodes for naming the chosen place after the nearest real street.
-const streetNodes = streetList.map((street) => ({
-  name: street.name,
-  points: street.nodes.map((id) => {
-    const node = roadNodes.find(([key]) => key === String(id));
-    return node ? node[1] : null;
-  }).filter(Boolean),
-}));
-function nearestStreet(point) {
-  let best = null, bestMetres = Infinity;
-  for (const street of streetNodes) {
-    for (const at of street.points) {
-      const value = distance(point, at);
-      if (value < bestMetres) { bestMetres = value; best = street.name; }
+function planningOutline(center, radiusMetres) {
+  const steps = 36;
+  for (let radius = radiusMetres; radius >= 50; radius -= 25) {
+    const ring = [];
+    let ok = true;
+    for (let i = 0; i <= steps; i++) {
+      const angle = i / steps * 2 * Math.PI;
+      const lon = center[0] + Math.cos(angle) * radius / metreLon(center[1]);
+      const lat = center[1] + Math.sin(angle) * radius / METRE_LAT;
+      if (!insideGovernorate(lon, lat)) { ok = false; break; }
+      ring.push([round(lon, 6), round(lat, 6)]);
     }
+    if (ok) return { polygon: { type: 'Polygon', coordinates: [ring] }, radius };
   }
-  return best;
+  const ring = [...Array(steps + 1)].map((_, i) => {
+    const angle = i / steps * 2 * Math.PI;
+    const radius = 40;
+    return [
+      round(center[0] + Math.cos(angle) * radius / metreLon(center[1]), 6),
+      round(center[1] + Math.sin(angle) * radius / METRE_LAT, 6),
+    ];
+  });
+  return { polygon: { type: 'Polygon', coordinates: [ring] }, radius: 40 };
 }
 
-function quantile(values, p) {
-  const sorted = [...values].sort((a, b) => a - b);
-  const index = (sorted.length - 1) * p;
-  const low = Math.floor(index), high = Math.ceil(index);
-  return sorted[low] + (sorted[high] - sorted[low]) * (index - low);
-}
-
-function nearestNode(point) {
-  let best = null, bestMetres = Infinity;
-  for (const [id, at] of roadNodes) {
-    const value = distance(point, at);
-    if (value < bestMetres) { bestMetres = value; best = id; }
-  }
-  return { id: best, metres: bestMetres };
-}
-
-// Grid cells that hold buildings and people. Each cell gets its real attributes.
-const rawCells = popGrid.map((f) => {
-  const ring = f.geometry.coordinates[0].slice(0, -1);
-  const lon = ring.reduce((sum, p) => sum + p[0], 0) / ring.length;
-  const lat = ring.reduce((sum, p) => sum + p[1], 0) / ring.length;
-  const pop = f.properties.pop || 0;
-  const bldgArea = f.properties.bldg_area || 0;
-  const zone = zoneAt(lon, lat);
-  const road = nearestNode([lon, lat]);
-  const siteMetres = siteFeatures.reduce((best, site) => {
-    const value = distance([lon, lat], site.geometry.coordinates);
-    return value < best ? value : best;
-  }, Infinity);
-  return {
-    id: f.properties.cell_id,
-    center: [lon, lat],
-    geometry: f.geometry,
-    pop,
-    bldgArea,
-    kgDay: pop * kgFactor,
-    density: bldgArea > 0 ? pop / bldgArea : 0,
-    landUse: zone?.name ?? 'غير محدد',
-    group: landGroup(zone?.name ?? ''),
-    roadNode: road.id,
-    roadMetres: road.metres,
-    siteMetres,
-    inBoundary: insideBoundary(lon, lat),
-  };
-});
-const populated = rawCells.filter((cell) => cell.pop > 0 && cell.inBoundary);
-
-const kgHigh = quantile(populated.map((c) => c.kgDay), 0.75);
-const kgLow = quantile(populated.map((c) => c.kgDay), 0.25);
-const CITY_CENTER = [35.254, 32.221];
-
-// Items: waste level, land use, road access, container access and city zone.
-function itemsOf(cell) {
+// ---------- Apriori association rule mining on candidate cells ----------
+const PRIORITY_SCORE = 87;
+function itemsOf(candidate) {
   const items = [];
-  items.push(cell.kgDay >= kgHigh ? 'نفايات عالية' : cell.kgDay >= kgLow ? 'نفايات متوسطة' : 'نفايات منخفضة');
-  items.push('استخدام:' + cell.group);
-  items.push(cell.roadMetres <= 60 ? 'ملاصق لطريق' : cell.roadMetres <= 150 ? 'طريق قريب' : 'بعيد عن الطريق');
-  items.push(cell.siteMetres <= 80 ? 'حاويات ملاصقة' : cell.siteMetres <= 200 ? 'حاويات قريبة' : 'بعيد عن الحاويات');
-  items.push(distance(cell.center, CITY_CENTER) <= 1500 ? 'مركز المدينة' : 'أطراف المدينة');
+  items.push(candidate.builtUpM >= 1800 ? 'سكن بعيد >= 1.8 كم' : 'سكن 1.5-1.8 كم');
+  if (candidate.mainRoadM >= 1000 && candidate.mainRoadM <= 2000) items.push('طريق 1-2 كم');
+  else if (candidate.mainRoadM < 1000) items.push('طريق 0.5-1 كم');
+  else items.push('طريق 2-3 كم');
+  if (candidate.slopePercent <= 8) items.push('ميل <= 8%');
+  else if (candidate.slopePercent <= 12) items.push('ميل 8-12%');
+  else items.push('ميل 12-15%');
+  items.push(candidate.waterwayM >= 1200 ? 'ماء >= 1.2 كم' : 'ماء 0.1-1.2 كم');
+  items.push(candidate.wellSpringM >= 2500 ? 'آبار/ينابيع >= 2.5 كم' : 'آبار/ينابيع 0.36-2.5 كم');
+  items.push(candidate.protectedM >= 1000 ? 'محميات >= 1 كم' : 'محميات 0.1-1 كم');
+  items.push(candidate.archaeologyM >= 1500 ? 'آثار >= 1.5 كم' : 'آثار 0.3-1.5 كم');
+  items.push(candidate.distanceToNablusKm <= 10 ? 'قريب من المدينة <= 10 كم' : 'بعيد عن المدينة > 10 كم');
+  if (candidate.score >= PRIORITY_SCORE) items.push('أولوية عالية');
   return items;
 }
 
-// Apriori: frequent itemsets of up to 3 items, then rules with confidence and lift.
-const MIN_SUPPORT = 0.015, MIN_CONFIDENCE = 0.45, MIN_LIFT = 1.2, MAX_ITEMS = 3;
-
+const MIN_SUPPORT = 0.08, MIN_CONFIDENCE = 0.6, MIN_LIFT = 1.1, MAX_ITEMS = 3;
 function apriori(transactions, minSupport = MIN_SUPPORT, maxSize = MAX_ITEMS) {
   const total = transactions.length;
-  const minCount = Math.ceil(minSupport * total);
+  const minCount = Math.max(1, Math.ceil(minSupport * total));
   const rows = transactions.map((items) => new Set(items));
   const key = (items) => [...items].sort().join(' | ');
   const supportOf = (items) => {
@@ -197,7 +111,6 @@ function apriori(transactions, minSupport = MIN_SUPPORT, maxSize = MAX_ITEMS) {
     for (const row of rows) if (items.every((item) => row.has(item))) count++;
     return count;
   };
-  const counts = new Map();
   const singletons = new Map();
   for (const row of rows) for (const item of row) singletons.set(item, (singletons.get(item) || 0) + 1);
   let level = [...singletons].filter(([, count]) => count >= minCount)
@@ -205,24 +118,22 @@ function apriori(transactions, minSupport = MIN_SUPPORT, maxSize = MAX_ITEMS) {
   const frequent = new Map(level.map((entry) => [key(entry.items), entry.count]));
   const levels = [level];
   for (let size = 2; size <= maxSize && level.length; size++) {
-    const candidates = new Map();
+    const candidatesMap = new Map();
     for (let i = 0; i < level.length; i++) {
       for (let j = i + 1; j < level.length; j++) {
         const left = level[i].items, right = level[j].items;
         if (!left.slice(0, size - 2).every((item, at) => item === right[at])) continue;
         const union = [...new Set([...left, ...right])];
         if (union.length !== size) continue;
-        // Every subset must be frequent.
         let ok = true;
         for (let drop = 0; drop < size && ok; drop++) {
-          const subset = union.filter((_, at) => at !== drop);
-          if (!frequent.has(key(subset))) ok = false;
+          if (!frequent.has(key(union.filter((_, at) => at !== drop)))) ok = false;
         }
-        if (ok) candidates.set(key(union), union);
+        if (ok) candidatesMap.set(key(union), union);
       }
     }
     const next = [];
-    for (const items of candidates.values()) {
+    for (const items of candidatesMap.values()) {
       const count = supportOf(items);
       if (count >= minCount) {
         next.push({ items, count });
@@ -253,9 +164,7 @@ function apriori(transactions, minSupport = MIN_SUPPORT, maxSize = MAX_ITEMS) {
         antecedent,
         consequent,
         supportCount: entry.count,
-        support: round(entry.count / total, 3),
         supportPercent: round(entry.count / total * 100, 1),
-        confidence: round(confidence, 3),
         confidencePercent: round(confidence * 100, 1),
         lift: round(lift, 2),
       });
@@ -263,203 +172,223 @@ function apriori(transactions, minSupport = MIN_SUPPORT, maxSize = MAX_ITEMS) {
   }
   return {
     items: singletons.size,
-    levels: levels.map((entries) => entries.length),
     frequentItemsets: frequent.size,
-    rules: rules.sort((a, b) => b.lift * b.confidence - a.lift * a.confidence),
+    rules: rules.sort((a, b) => b.lift * b.confidencePercent - a.lift * a.confidencePercent),
   };
 }
 
-const transactions = populated.map(itemsOf);
+const transactions = candidates.map(itemsOf);
 const mining = apriori(transactions);
-const highWasteRules = mining.rules.filter((rule) => rule.consequent.includes('نفايات عالية'));
-const useRules = highWasteRules.length
-  ? highWasteRules
-  : mining.rules.filter((rule) => rule.consequent.includes('نفايات عالية'));
-const antecedents = useRules.map((rule) => rule.antecedent);
-const hotCells = populated.filter((cell) => {
-  if (!antecedents.length) return cell.kgDay >= kgHigh;
-  const items = itemsOf(cell);
-  return antecedents.some((antecedent) => antecedent.every((item) => items.includes(item)));
-}).map((cell) => ({ ...cell, hotspot: true }));
+const priorityRules = mining.rules.filter((rule) => rule.consequent.includes('أولوية عالية'));
+const useRules = priorityRules.length ? priorityRules : mining.rules;
 
-// Allowed open land for a new waste area: state land, industry and commercial
-// zones. No housing, parks, farmland, cemeteries, old city or streets.
-const LAND_BONUS = [
-  [/اراضي دولة/, 1.35],
-  [/صناع|حرفي|محاجر/, 1.25],
-  [/مباني عامة/, 0.9],
-  [/تجاري/, 1.0],
-];
-const landScore = (name) => LAND_BONUS.find(([pattern]) => pattern.test(name))?.[1] ?? 0;
-const SERVICE_RADIUS = 700;
-const PLANNING_RADIUS = 150;
-
-const scored = rawCells.filter((cell) => {
-  if (!cell.inBoundary) return false;
-  if (!landScore(cell.landUse)) return false;
-  if (cell.roadMetres > 300) return false;
-  if (cell.pop > 80) return false;
-  return EXISTING.every((place) => distance(cell.center, place.point) >= 800);
-}).map((cell) => {
-  let servedPop = 0, servedKg = 0, hotspots = 0;
-  let demand = 0;
-  for (const other of populated) {
-    const d = distance(cell.center, other.center);
-    if (d > SERVICE_RADIUS) continue;
-    const weight = 1 - d / SERVICE_RADIUS;
-    servedPop += other.pop * weight;
-    servedKg += other.kgDay * weight;
-    demand += other.kgDay * weight;
+// Rank candidates by the suitability score plus the lift of matched rules.
+function ruleBonus(candidate) {
+  const items = itemsOf(candidate);
+  let bonus = 0;
+  for (const rule of useRules) {
+    if (rule.consequent.includes('أولوية عالية') && rule.antecedent.every((item) => items.includes(item))) {
+      bonus += (rule.lift - 1) * rule.confidencePercent / 20;
+    }
   }
-  for (const other of hotCells) {
-    if (distance(cell.center, other.center) <= SERVICE_RADIUS) hotspots += 1;
-  }
-  const roadScore = 1 / (1 + cell.roadMetres / 200);
-  const popPenalty = 1 - Math.min(1, cell.pop / 300) * 0.7;
-  const score = demand * roadScore * landScore(cell.landUse) * popPenalty;
-  return { ...cell, servedPop, servedKg, hotspots, score };
-}).sort((a, b) => b.score - a.score);
+  return bonus;
+}
+const ranked = candidates.map((candidate) => ({
+  ...candidate,
+  rankScore: candidate.score + Math.min(10, ruleBonus(candidate)),
+  items: itemsOf(candidate),
+})).sort((a, b) => b.rankScore - a.rankScore);
 
-// Two areas at least 1.2 km apart inside Nablus. If the first pick leaves no
-// second candidate that far, the gap drops to 800 m, then to 400 m.
+// Two areas at least 12 km apart (relaxed only if needed).
 let chosen = [];
 let gapUsed = null;
-for (const gap of [1200, 800, 400]) {
+for (const gap of [15000, 12000, 9000, 6000]) {
   chosen = [];
-  for (const cell of scored) {
-    if (chosen.every((other) => distance(cell.center, other.center) >= gap)) chosen.push(cell);
+  for (const candidate of ranked) {
+    if (chosen.every((other) => distance([candidate.lon, candidate.lat], [other.lon, other.lat]) >= gap)) {
+      chosen.push(candidate);
+    }
     if (chosen.length === 2) break;
   }
   if (chosen.length === 2) { gapUsed = gap; break; }
 }
 
-const center = CITY_CENTER;
-const compass = ['الشرق', 'الشمال الشرقي', 'الشمال', 'الشمال الغربي', 'الغرب', 'الجنوب الغربي', 'الجنوب', 'الجنوب الشرقي'];
-function direction(lon, lat) {
-  const dx = (lon - center[0]) * metreLon(lat);
-  const dy = (lat - center[1]) * METRE_LAT;
-  const angle = (Math.atan2(dy, dx) * 180 / Math.PI + 360) % 360;
-  return compass[Math.round(angle / 45) % 8];
+const coverArabic = {
+  open_unmapped: 'أرض مفتوحة غير مصنفة',
+  scrub: 'شجيرات حرجية',
+  quarry: 'محجر',
+  industrial: 'صناعي',
+  agriculture: 'زراعي',
+};
+const SOURCE_SHORT = (ids) => ids.map((id) => SOURCES[id]?.short ?? id).join('؛ ');
+
+function measuredDistance(metres) {
+  if (metres >= 99999) return { measured: 'أكثر من', unit: '10 كم' };
+  if (metres >= 1000) return { measured: String(round(metres / 1000, 1)), unit: 'كم' };
+  return { measured: String(Math.round(metres)), unit: 'م' };
+}
+function measuredDistTotal(metres) {
+  return metres >= 99999 ? 99999 : Math.round(metres);
 }
 
-// A planning outline of radius 150 m around the chosen cell, kept inside Nablus.
-function planningOutline(centerPoint) {
-  const steps = 36;
-  for (let radius = PLANNING_RADIUS; radius >= 50; radius -= 10) {
-    const ring = [];
-    let ok = true;
-    for (let i = 0; i <= steps; i++) {
-      const angle = i / steps * 2 * Math.PI;
-      const lon = centerPoint[0] + Math.cos(angle) * radius / metreLon(centerPoint[1]);
-      const lat = centerPoint[1] + Math.sin(angle) * radius / METRE_LAT;
-      if (!insideBoundary(lon, lat)) { ok = false; break; }
-      ring.push([round(lon, 6), round(lat, 6)]);
-    }
-    if (ok) return { type: 'Polygon', coordinates: [ring] };
-  }
-  const fallback = [...Array(37)].map((_, i) => {
-    const angle = i / 36 * 2 * Math.PI;
-    const radius = 40;
-    return [
-      round(centerPoint[0] + Math.cos(angle) * radius / metreLon(centerPoint[1]), 6),
-      round(centerPoint[1] + Math.sin(angle) * radius / METRE_LAT, 6),
-    ];
-  });
-  return { type: 'Polygon', coordinates: [fallback] };
-}
+const areaRecords = chosen.map((candidate, index) => {
+  const center = [candidate.lon, candidate.lat];
+  const outline = planningOutline(center, siting.parameters.planningRadiusM);
+  const areaHectares = round(Math.PI * Math.pow(outline.radius / 1000, 2) * 100, 1);
+  const place = nearestArabicPlace(center);
+  const directionLabel = direction(center[0], center[1]);
+  const baseName = (place.name ? place.name : directionLabel).replace(/[\u200e\u200f]/g, '').trim();
+  const name = 'منطقة النفايات الكلية الجديدة ' + (index + 1) + ' — ' + directionLabel + ' نابلس، قرب ' + baseName;
 
-const areas = chosen.map((cell, index) => {
-  const street = nearestStreet(cell.center);
-  const streetLabel = street ? (/^شارع/.test(street) ? street : 'شارع ' + street) : null;
-  const directionLabel = direction(cell.center[0], cell.center[1]);
-  const nearestExisting = EXISTING
-    .map((place) => ({ name: place.name, metres: Math.round(distance(cell.center, place.point)) }))
-    .sort((a, b) => a.metres - b.metres)[0];
-  const cellPop = cell.pop;
-  const cellKg = cell.kgDay;
-  const nearHotspots = hotCells.filter((other) => distance(cell.center, other.center) <= SERVICE_RADIUS);
-  const hotspotRuleCount = useRules.map((rule) => ({
-    rule,
-    cells: nearHotspots.filter((other) => {
-      const items = itemsOf(other);
-      return rule.antecedent.every((item) => items.includes(item));
-    }).length,
-  })).filter((entry) => entry.cells > 0)
-    .sort((a, b) => b.cells - a.cells || b.rule.lift - a.rule.lift)
+  const criteria = [
+    {
+      id: 'inside', label: 'الموقع داخل حدود محافظة نابلس', measured: 'نعم', unit: '',
+      requirement: 'داخل المحافظة', pass: true, sourceShort: 'حدود OSM لمحافظة نابلس',
+      sourceIds: ['osm-governorate'],
+    },
+    {
+      id: 'builtUpM', label: 'البعد عن المناطق السكنية والأبنية',
+      ...measuredDistance(candidate.builtUpM), requirement: '>= 1500 م', pass: candidate.builtUpM >= 1500,
+      sourceShort: SOURCE_SHORT(['helal2022', 'wb2012', 'eqa2004']), sourceIds: ['helal2022', 'wb2012', 'eqa2004'],
+    },
+    {
+      id: 'waterwayM', label: 'البعد عن الأودية والمجاري المائية',
+      ...measuredDistance(candidate.waterwayM), requirement: '>= 100 م', pass: candidate.waterwayM >= 100,
+      sourceShort: SOURCE_SHORT(['helal2022', 'wb2012', 'zaf2017']), sourceIds: ['helal2022', 'wb2012', 'zaf2017'],
+    },
+    {
+      id: 'wellSpringM', label: 'البعد عن الآبار والينابيع',
+      ...measuredDistance(candidate.wellSpringM), requirement: '>= 360 م', pass: candidate.wellSpringM >= 360,
+      sourceShort: SOURCE_SHORT(['helal2022', 'paper2010', 'zaf2017']), sourceIds: ['helal2022', 'paper2010', 'zaf2017'],
+    },
+    {
+      id: 'protectedM', label: 'البعد عن الغابات والمحميات',
+      ...measuredDistance(candidate.protectedM), requirement: '>= 100 م', pass: candidate.protectedM >= 100,
+      sourceShort: SOURCE_SHORT(['helal2022', 'paper2010']), sourceIds: ['helal2022', 'paper2010'],
+    },
+    {
+      id: 'archaeologyM', label: 'البعد عن المواقع الأثرية',
+      ...measuredDistance(candidate.archaeologyM), requirement: '>= 300 م', pass: candidate.archaeologyM >= 300,
+      sourceShort: SOURCE_SHORT(['helal2022', 'wb2012']), sourceIds: ['helal2022', 'wb2012'],
+    },
+    {
+      id: 'mainRoadM', label: 'المسافة عن الطريق الرئيسي',
+      ...measuredDistance(candidate.mainRoadM), requirement: 'أكثر من 500 م وأقل من 3 كم، ويفضل 1-2 كم',
+      pass: candidate.mainRoadM > 500 && candidate.mainRoadM < 3000,
+      sourceShort: SOURCE_SHORT(['helal2022', 'paper2010', 'wafa']), sourceIds: ['helal2022', 'paper2010', 'wafa'],
+    },
+    {
+      id: 'slopePercent', label: 'ميل الأرض', measured: String(candidate.slopePercent), unit: '%',
+      requirement: '<= 15% ويفضل <= 5%', pass: candidate.slopePercent <= 15,
+      sourceShort: SOURCE_SHORT(['helal2022', 'paper2010', 'zaf2017']), sourceIds: ['helal2022', 'paper2010', 'zaf2017'],
+    },
+    {
+      id: 'landCover', label: 'استخدام الأرض', measured: coverArabic[candidate.landCover] ?? candidate.landCover, unit: '',
+      requirement: 'أرض مفتوحة أو شجيرات، ليست سكنية أو زراعية أو غابة أو محمية أو محجرًا أو صناعية', pass: true,
+      sourceShort: SOURCE_SHORT(['helal2022', 'wb2012']), sourceIds: ['helal2022', 'wb2012'],
+    },
+    {
+      id: 'existingWasteM', label: 'البعد عن منشآت النفايات القائمة',
+      ...measuredDistance(candidate.existingWasteM), requirement: '>= 1000 م', pass: candidate.existingWasteM >= 1000,
+      sourceShort: SOURCE_SHORT(['arij2010', 'zaf2017']), sourceIds: ['arij2010', 'zaf2017'],
+    },
+    {
+      id: 'area', label: 'المساحة والطمر والحرق',
+      measured: String(areaHectares), unit: 'هكتار',
+      requirement: '> 10,000 م². الطمر والحرق مسموحان فقط في موقع مرخص وبموافقة سلطة جودة البيئة وتقييم أثر بيئي',
+      pass: true, sourceShort: SOURCE_SHORT(['paper2010', 'law7', 'eia2000', 'eqa2004']),
+      sourceIds: ['paper2010', 'law7', 'eia2000', 'eqa2004'],
+    },
+  ];
+
+  const matchedRules = useRules
+    .filter((rule) => rule.antecedent.every((item) => candidate.items.includes(item)))
     .slice(0, 3)
-    .map((entry) => entry.rule.antecedent.join(' + ') + ' ← ' + entry.rule.consequent.join(' + '));
+    .map((rule) => rule.antecedent.join(' + ') + ' ← ' + rule.consequent.join(' + '));
+  const why = [
+    'يبعد ' + round(candidate.builtUpM / 1000, 1) + ' كم عن أقرب أبنية وتجمع سكني، والحد 1500 م (هلال 2022).',
+    'يبعد ' + Math.round(candidate.waterwayM) + ' م عن أقرب وادٍ أو مجرى مائي، والحد 100 م (هلال 2022).',
+    'يبعد ' + Math.round(candidate.wellSpringM) + ' م عن أقرب بئر أو ينبوع، والحد 360 م (هلال 2022).',
+    'المسافة عن الطريق الرئيسي ' + Math.round(candidate.mainRoadM) + ' م، والمدى المفضل 1-2 كم (هلال 2022).',
+    'ميل الأرض ' + candidate.slopePercent + '% والمطلوب حتى 15% ويفضل حتى 5% (هلال 2022؛ ورقة 2010).',
+    'استخدام الأرض: ' + (coverArabic[candidate.landCover] ?? candidate.landCover) + '؛ لا سكن ولا غابة ولا محمية ولا زراعة عالية القيمة.',
+    'الموقع للطمر الصحي والحرق الخاضع للرقابة فقط؛ الحرق المكشوف ممنوع ويجب الحصول على موافقة بيئية وتقييم أثر بيئي (قانون البيئة 7/1999؛ سياسة EIA 2000).',
+  ];
+
   return {
     id: index + 1,
-    name: 'منطقة النفايات الجديدة ' + (index + 1) + ' — ' + directionLabel +
-      (streetLabel ? '، قرب ' + streetLabel : ''),
-    center: [round(cell.center[0], 6), round(cell.center[1], 6)],
-    polygon: planningOutline(cell.center),
-    cell: cell.geometry,
-    cellId: cell.id,
-    landUse: cell.landUse,
-    landGroup: cell.group,
-    planningRadiusM: PLANNING_RADIUS,
-    serviceRadiusM: SERVICE_RADIUS,
-    roadNode: cell.roadNode,
-    roadMetres: Math.round(cell.roadMetres),
-    street: street ?? null,
-    nearestExisting,
-    ownPopulation: Math.round(cellPop),
-    ownWasteKgDay: round(cellKg),
-    servedPopulation: Math.round(cell.servedPop),
-    servedWasteKgDay: round(cell.servedKg),
-    hotspotCells: cell.hotspots,
-    score: round(cell.score),
-    matchedRules: hotspotRuleCount,
+    name,
+    center: [round(candidate.lon, 6), round(candidate.lat, 6)],
+    polygon: outline.polygon,
+    planningRadiusM: outline.radius,
+    areaHectares,
+    direction: directionLabel,
+    governorate: 'محافظة نابلس',
+    nearestPlace: baseName,
+    nearestPlaceM: place.metres,
+    distanceToNablusKm: candidate.distanceToNablusKm,
+    builtUpM: candidate.builtUpM,
+    mainRoadM: candidate.mainRoadM,
+    waterwayM: candidate.waterwayM,
+    wellSpringM: candidate.wellSpringM,
+    protectedM: candidate.protectedM,
+    archaeologyM: candidate.archaeologyM,
+    existingWasteM: candidate.existingWasteM,
+    slopePercent: candidate.slopePercent,
+    elevationM: candidate.elevationM,
+    landCover: candidate.landCover,
+    landCoverArabic: coverArabic[candidate.landCover] ?? candidate.landCover,
+    score: candidate.score,
+    subscores: candidate.subscores,
+    criteria,
+    why,
+    matchedRules,
   };
 });
+
+const citedIds = ['law7', 'eia2000', 'eqa2004', 'wb2012', 'helal2022', 'paper2010', 'zaf2017', 'arij2010', 'sesa2021', 'wafa', 'jica2019'];
+const sources = citedIds.map((id) => ({ id, ...SOURCES[id] }));
+const highPriority = candidates.filter((candidate) => candidate.score >= PRIORITY_SCORE).length;
 
 let cache = null;
 export function newGarbageAreas() {
   if (cache) return cache;
-  const totalKg = populated.reduce((sum, cell) => sum + cell.kgDay, 0);
   cache = {
-    method: 'Apriori association rule mining on 100 m population-grid cells',
+    method: 'Apriori association rule mining with verified Palestinian / West Bank siting conditions',
     source: {
-      population: 'data/pop_grid.json (PCBS 2026 population distributed over 100 m cells)',
-      binSites: 'data/allocated_sites.json (planned bin sites)',
-      landUse: 'data/structural_plan.json (' + planSource.source + ', retrieved ' + planSource.retrieved + ')',
-      roads: 'data/drive-graph.json and data/streets.json (OpenStreetMap)',
-      kgPerPersonPerDay: round(kgFactor, 4),
+      osm: siting.source.osm,
+      governorate: siting.source.governorate,
+      elevation: siting.source.elevation,
+      conditions: siting.source.conditions,
+      generated: siting.generated,
     },
+    governorate: { name: 'محافظة نابلس', name_en: 'Nablus Governorate', source: siting.source.governorate },
     parameters: {
-      cellSizeM: 100,
+      ...siting.parameters,
+      priorityScore: PRIORITY_SCORE,
       minSupport: MIN_SUPPORT,
       minConfidence: MIN_CONFIDENCE,
       minLift: MIN_LIFT,
       maxItemsetSize: MAX_ITEMS,
-      serviceRadiusM: SERVICE_RADIUS,
-      planningRadiusM: PLANNING_RADIUS,
-      minDistanceFromExistingM: 800,
       minGapBetweenAreasM: gapUsed,
-      distanceBetweenAreasM: chosen.length === 2 ? Math.round(distance(chosen[0].center, chosen[1].center)) : null,
+      distanceBetweenAreasM: chosen.length === 2 ? Math.round(distance([chosen[0].lon, chosen[0].lat], [chosen[1].lon, chosen[1].lat])) : null,
     },
-    transactions: populated.length,
+    counts: siting.counts,
+    cityBoundaryNote: 'داخل حدود مدينة نابلس (13.9 كم²) أبعد أرض مفتوحة عن الأبنية تبعد نحو 200 م فقط، لذلك لا يمكن تحقيق حرمة 1500 م داخل المدينة؛ المنطقتان داخل محافظة نابلس.',
+    transactions: candidates.length,
+    candidatesTotal: candidates.length,
+    highPriority: { cells: highPriority, scoreThreshold: PRIORITY_SCORE },
     items: mining.items,
     frequentItemsets: mining.frequentItemsets,
     ruleCount: mining.rules.length,
-    rules: [...mining.rules]
-      .filter((rule) => !rule.consequent.includes('نفايات منخفضة'))
-      .sort((a, b) => {
-        const aHigh = a.consequent.includes('نفايات عالية') ? 1 : 0;
-        const bHigh = b.consequent.includes('نفايات عالية') ? 1 : 0;
-        return bHigh - aHigh || b.lift * b.confidence - a.lift * a.confidence;
-      })
-      .slice(0, 12),
-    hotspots: {
-      cells: hotCells.length,
-      population: Math.round(hotCells.reduce((sum, cell) => sum + cell.pop, 0)),
-      wasteKgDay: round(hotCells.reduce((sum, cell) => sum + cell.kgDay, 0)),
-      shareOfCityWastePercent: round(hotCells.reduce((sum, cell) => sum + cell.kgDay, 0) / totalKg * 100),
-      rule: useRules.length ? 'cells that match mined high-waste rules' : 'top 25% waste cells (fallback)',
-    },
-    existing: EXISTING,
-    areas,
+    rules: (useRules.length ? useRules : mining.rules).slice(0, 12),
+    criteria: siting.criteria.map((criterion) => ({
+      ...criterion,
+      sourceShort: SOURCE_SHORT(criterion.sourceIds),
+      sources: criterion.sourceIds.map((id) => SOURCES[id] ? { id, ...SOURCES[id] } : { id, short: 'حدود OSM لمحافظة نابلس' }),
+    })),
+    sources,
+    areas: areaRecords,
   };
   return cache;
 }

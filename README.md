@@ -8,7 +8,7 @@ Built for a spatial data analysis course with Python, QGIS, OpenStreetMap and PC
 1. **Bin siting**: places bins where they cover the most people within a 150 m walk on the road network (Maximal Coverage).
 2. **Bin counts**: turns population into daily waste and works out how many bins each site needs from bin capacity and collection frequency.
 3. **Collection routes**: orders the bin sites into truck trips of limited capacity along the road network.
-4. **Planned**: landfill and incinerator site selection (multi-criteria analysis), an MCP server, and an Arabic LLM interface with RAG.
+4. **Waste areas**: two total waste areas (sanitary landfill and controlled burning) in Nablus Governorate, selected with Apriori rules and verified siting conditions, plus an MCP server and an Arabic LLM interface with RAG.
 
 ## Key results (current assumptions)
 
@@ -173,20 +173,48 @@ Data files are not in the repository. The scripts generate them. The Overture do
 - **Capacity**: each intersection goes to its nearest chosen site (multi-source Dijkstra). Bins = ceil(waste × days between collections ÷ bin capacity).
 - **Routing**: shortest path distance matrix, nearest-neighbour tour improved with 2-opt, then split into trips by truck capacity. These are heuristics and do not guarantee optimal routes.
 
-## Two new waste areas (association rule mining)
+## Two total waste areas (sanitary landfill + controlled burning)
 
-`mining.mjs` adds two new waste areas inside Nablus. It uses Apriori association rules on the 1,249 populated 100 m grid cells from `data/pop_grid.json` (PCBS 2026 population), with items for waste level, land use from the approved structural plan (GeoMOLG, MoLG), road access, container access, and city zone. Waste is population times 1.524 kg/person/day, the ratio from the project bin sites. Parameters: minimum support 1.5%, minimum confidence 45%, minimum lift 1.2, itemsets up to 3 items.
+The app shows only these two areas. They are the two best sites for a sanitary landfill with controlled burning, inside Nablus Governorate. The city boundary (13.9 km²) cannot host such a site: the farthest open land there is only about 200 m from homes, and the residential buffer is 1,500 m.
 
-Example mined rules: `commercial + next to road -> high waste` (confidence 61.3%, lift 2.45) and `commercial -> high waste` (confidence 56.4%, lift 2.25). Cells that match high-waste rules are waste hotspots.
+### Method
 
-The two areas are state land only (no housing, parks or streets), within 300 m of a road node, at least 800 m from the Sayrafi transfer station and Zahrat al-Finjan landfill, and at least 1.2 km apart:
+1. `tools/build_waste_siting.py` reads a real OpenStreetMap extract (Geofabrik, 2026-12-17) and the Nablus Governorate boundary (OSM relation 4733523). It extracts buildings, places, main roads, waterways, springs, wells, archaeological points, land-use polygons and existing waste sites. It builds 500 m cells, screens them against the siting conditions (with a 300 m planning outline margin), gets elevation and slope from the Copernicus DEM (Open-Meteo Elevation API), computes distances and a weighted score, and saves `data/waste_siting.json`. Result: 2,057 cells → 40 pass the static criteria → 22 pass the slope limit (≤15%).
+2. `mining.mjs` runs Apriori association rules on the 22 candidate cells (minimum support 8%, confidence 60%, lift 1.1, itemsets up to 3 items). The priority class is score ≥ 87 (13 of 22 cells). Example rule: `road 1–2 km + water ≥ 1.2 km → high priority` (support 31.8%, confidence 100%, lift 1.69). There are 568 rules in total.
+3. The selector takes the best two cells that are at least 15 km apart, draws a 300 m planning outline around each center (~28.3 ha), clipped to the governorate, and attaches measured criteria, required limits, source references and matched rules.
 
-| Area | Location | Served people (700 m) | Served waste (700 m) |
-|---|---|---|---|
-| 1 | East Nablus, near Tal'at al-Rahibat Street | 7,190 | 10,963 kg/day |
-| 2 | West Nablus, near Tal'at Alaa al-Din Street | 5,027 | 7,665 kg/day |
+Measured values are at the site center. The outline is a planning shape, not a cadastral parcel. A final site needs a detailed EIA and geotechnical study.
 
-The map draws a 150 m planning outline around each selected cell, kept inside the Nablus boundary. The outline is a planning shape around a data-selected cell, not a cadastral parcel. The API is `GET /api/garbage-areas`; the MCP tool is `get_new_garbage_areas`.
+### Selected areas
+
+| Area | Location (lon, lat) | Score | Slope | Homes | Main road | Waterway | Well/spring | Protected | Archaeology | Distance to Nablus |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | Northeast Nablus, near Al-Bathan (35.325843, 32.275002) | 92.65 | 3.77% | 1,720 m | 1,172 m | 1,267 m | 2,117 m | 1,090 m | 1,688 m | 8.9 km |
+| 2 | Southwest Nablus, near Zita Jama'in (35.190289, 32.155675) | 87.94 | 8.44% | 1,515 m | 2,007 m | 1,491 m | 3,070 m | 1,039 m | 2,182 m | 9.5 km |
+
+### Conditions and sources
+
+All measured criteria pass for both areas. The conditions come from these sources (details in `knowledge.mjs`):
+
+| Source | What it gives |
+|---|---|
+| Palestinian Environmental Law 7/1999 (Arts. 7, 9, 23, 45–48) | Disposal and incineration only at sites authorized by the EQA; EIA and environmental approval required; open burning prohibited |
+| EQA EIA Policy 2000; EQA regulations 2004 (via World Bank ESIA 2012) | EIA process, liners, leachate collection, groundwater monitoring, daily cover, fence, 20-year post-closure care |
+| Helal 2022 (West Bank GIS model) | ≥1,500 m from residential built-up; ≥100 m from streams/wadis; ≥360 m from wells/springs; ≥300 m from archaeology; ≥100 m from reserves/forest/biodiversity; >500 m and ≤3 km from main road (1–2 km preferred); slope 0–5% best, >15% unsuitable; state/low-value land preferred; Area A excluded |
+| Palestinian GIS paper 2010 | Wells 2 km, springs 1.5 km, roads 1 km, reserves 1 km, slope <5%, area >10,000 m² |
+| Zahrat al-Finjan study 2017 | Clay/marly clay, shallow wells <25 m, streams and leachate risks |
+| ARIJ 2010 Nablus; SESA 2021; WAFA design standards; EQA gaps report | ~200 t/day in Nablus; 88% of governorate waste travels 40 km to the nearly full Zahrat al-Finjan landfill; 8 random dumps; landfill design and gas collection; controlled burning allowed, random burning prohibited |
+
+The numeric buffers are published model and project criteria, not binding national law. The final site needs EIA and EQA approval. Open burning is prohibited. No land-ownership or Area A/B/C layer is available in the project, so those two points are not checked yet.
+
+### API, tools and RAG
+
+- `GET /api/garbage-areas` returns only the two areas, their criteria and sources, the top mined rules and the caveat. The map layer and planning panel also show only these two areas, with the governorate boundary.
+- `GET /api/knowledge?q=<question>&limit=<n>` searches the RAG knowledge base.
+- `knowledge.mjs` holds 15 Arabic chunks from the cited sources. It uses BM25 with Arabic normalization, light stemming, query expansion and synonym boost. The server adds the best chunks to the assistant prompt, with the measured values of both areas.
+- The assistant uses the local Ollama server at `127.0.0.1:11434` (default model `qwen3:4b`). Waste-area and "why chosen" questions go directly to the model with the sourced context; general map questions use the MCP tool loop. The answer cites measured values, limits and source names.
+- MCP tools: `get_new_garbage_areas` and `search_waste_knowledge` (19 tools in total).
+- Rebuild the data with `python tools/build_waste_siting.py` (uses `cache/osm-extract.pkl` if present; add `--refresh` to re-read the OSM extract).
 
 ## Data sources and assumptions
 
@@ -223,9 +251,9 @@ and check the plan against the real collection days.
 ## Roadmap
 
 - [ ] Cap bins per site and re-run siting where sites exceed the cap
-- [ ] Landfill and incinerator site selection (constraints and weighted overlay)
-- [ ] MCP server exposing the analyses as tools
-- [ ] Arabic chat interface with a map, and RAG over planning documents
+- [x] Landfill and incinerator site selection (constraints and weighted overlay)
+- [x] MCP server exposing the analyses as tools
+- [x] Arabic chat interface with a map, and RAG over waste siting sources
 - [ ] Compare results against QGIS and run a test set of Arabic questions
 
 ## Attribution
