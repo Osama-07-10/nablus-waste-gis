@@ -59,7 +59,7 @@ function Arrows({geometry,step=45,className='route-arrow'}){
   }
   return <g>{marks}</g>;
 }
-function RouteEnds({geometry}){
+function RouteEnds({geometry,endLabel}){
   const parts=lines(geometry).filter(part=>part.length);
   if(!parts.length)return null;
   const start=xy(parts[0][0]);
@@ -75,7 +75,7 @@ function RouteEnds({geometry}){
     <text x={start[0]} y={start[1]-18} textAnchor="middle" className="route-end-label">بداية</text>
     <circle cx={end[0]} cy={end[1]} r={13} className="route-end-halo"/>
     <circle cx={end[0]} cy={end[1]} r={7} className="route-end"><title>نهاية المسار</title></circle>
-    <text x={end[0]} y={end[1]-18} textAnchor="middle" className="route-end-label">{loops?'آخر وقفة':'نهاية'}</text>
+    <text x={end[0]} y={end[1]-18} textAnchor="middle" className="route-end-label">{loops?(endLabel||'آخر وقفة'):(endLabel||'نهاية')}</text>
   </g>;
 }
 const initialView = extent([[35.210,32.198],[35.325,32.255]]);
@@ -84,7 +84,7 @@ const mapLayers = [
   ['boundary','حدود نابلس','#7a8a7c'],['structural','المخطط الهيكلي · استخدامات الأرض','#5b6f9c'],
   ['population','كثافة السكان التقديرية','#e19749'],
   ['roads','شبكة الطرق','#a2a89f'],['sites','الحاويات المقترحة','#247f72'],
-  ['route','خط الجولة','#086aab'],['stops','وقفات الجمع','#017a91'],
+  ['route','خط الجولة','#0b5f57'],['stops','وقفات الجمع','#017a91'],
   ['calculated','المسار المحسوب','#7946a4'],['destinations','وجهات التفريغ','#865825'],
   ['areas','مناطق الخدمة','#b4472b'],['area-route','مسار المنطقة','#0f766e'],
   ['garbage','مناطق النفايات الكلية الجديدة','#c2410c'],
@@ -453,13 +453,14 @@ function App(){
               const describe=()=>{if(tab==='planning')setSelected(f);setInfo(['موقع مقترح '+number(i+1),p.rank ? number(p.gain)+' ساكنًا إضافيًا' : number(p.bins??p.bins_here)+' حاويات · '+number(p.pop)+' ساكنًا تقديريًا']);};
               return mark(f,result?'site result-site':tab==='driver'?'site muted-site':'site',describe,String(i+1),result?7:layer==='containers'?1.6:4);
             })}
-            {tab==='driver' && visible('route') && lines(route.geometry).map((p,i)=><polyline key={i} points={line(p)} className="route"/>)}
-            {tab==='driver' && visible('route') && checkedTrip?.geometry && lines(checkedTrip.geometry).map((p,i)=><polyline key={i} points={line(p)} className="verified-route"/>)}
+            {tab==='driver' && visible('route') && lines(route.geometry).map((p,i)=><polyline key={'rc'+i} points={line(p)} className="area-route-casing"/>)} 
+            {tab==='driver' && visible('route') && lines(route.geometry).map((p,i)=><polyline key={'r'+i} points={line(p)} className="area-route"/>)} 
+            {tab==='driver' && visible('route') && <Arrows geometry={route.geometry}/>} 
+            {tab==='driver' && visible('route') && checkedTrip?.geometry && lines(checkedTrip.geometry).map((p,i)=><polyline key={'v'+i} points={line(p)} className="verified-route"/>)}
             {tab==='driver' && visible('stops') && ordered.map(f=>mark(f,gapStops.has(f.properties.seq)?'stop gap':active===f?'active':'stop '+(status[key+'-'+f.properties.seq]||''),()=>{setSelected(f.properties.seq);setInfo(['وقفة '+number(f.properties.seq),number(f.properties.bins)+' حاويات']);},'وقفة '+f.properties.seq,active===f?7:4))}
             {visible('calculated') && disposal[alternative] && lines(disposal[alternative].geometry).map((p,i)=><polyline key={'dc'+i} points={line(p)} className="disposal-casing"/>)}
             {visible('calculated') && disposal[alternative] && lines(disposal[alternative].geometry).map((p,i)=><polyline key={'d'+i} points={line(p)} className="disposal"/>)}
             {visible('destinations') && Object.values(places).map(({point,name})=>mark({geometry:{coordinates:point}},'destination',()=>setInfo([name,point[1].toFixed(5)+'° N · '+point[0].toFixed(5)+'° E']),name,7))}
-            {visible('destinations') && tab==='driver' && mark(depot.features[0],'destination',()=>setInfo(['بداية الجولة','نقطة الانطلاق المخططة']),'نقطة انطلاق الجولة المخططة',5)}
             {visible('destinations') && Object.values(places).map(p=>{const [x,y]=xy(p.point);return <text key={p.name} x={x-11} y={y-12} textAnchor="end" direction="ltr" className="place-label">{p.name}</text>;})}
             {visible('structural') && !planZones && (planError
               ? <g className="plan-wait plan-error"><text x={view[0]+view[2]/2} y={view[1]+view[3]/2-7} textAnchor="middle">{planError}</text><text x={view[0]+view[2]/2} y={view[1]+view[3]/2+13} textAnchor="middle" className="plan-hint">تحقق من الاتصال وأعد المحاولة</text></g>
@@ -469,6 +470,7 @@ function App(){
               const [cx,cy]=xy([ring.reduce((s,p)=>s+p[0],0)/ring.length,ring.reduce((s,p)=>s+p[1],0)/ring.length]);
               return <text key={'label'+a.id} x={cx} y={cy} textAnchor="middle" className="area-label" onClick={()=>pickArea(a.id)} style={{cursor:'pointer'}}>{a.id}</text>;
             })}
+            {tab==='driver' && visible('route') && <RouteEnds geometry={route.geometry} endLabel="نهاية الجولة"/>}
           </svg>
           <details className="layer-panel"><summary>طبقات الخريطة</summary>
             {mapLayers.map(([id,label,color])=><label key={id}><input type="checkbox" checked={visible(id)} onChange={()=>setHidden(previous=>({...previous,[id]:!previous[id]}))}/><i style={{background:color}}/>{label}</label>)}
@@ -491,6 +493,7 @@ function App(){
             </details>}
           </details>
           {visible('area-route') && areaPath && <div className="route-legend"><span><i className="legend-start"/>بداية</span><span><i className="legend-end"/>آخر وقفة</span><span><i className="legend-line"/>المسار</span></div>}
+          {tab==='driver' && visible('route') && <div className="route-legend"><span><i className="legend-start"/>بداية</span><span><i className="legend-end"/>نهاية الجولة</span><span><i className="legend-line"/>المسار</span></div>}
           {visible('area-route') && areaPath && track && <div className="track-panel"><button onClick={()=>setTrackStep(s=>Math.max(0,s-1))} disabled={trackStep<=0}>السابق</button><span>{trackLabel}</span><button onClick={()=>setTrackStep(s=>Math.min(track.length-1,s+1))} disabled={trackStep>=track.length-1}>التالي</button></div>}
           <div className="zoom"><button onClick={()=>zoom(.8)} aria-label="تكبير">+</button><button onClick={()=>zoom(1.25)} aria-label="تصغير">−</button><button onClick={()=>setView(tab==='transfer'?extent(Object.values(places).map(p=>p.point)):initialView)} aria-label="إعادة ضبط الخريطة">⌂</button></div>
           {info&&<div className="feature-info"><button onClick={()=>setInfo(null)} aria-label="إغلاق التفاصيل">×</button><b>{info[0]}</b><small>{info[1]}</small></div>}
@@ -501,7 +504,9 @@ function App(){
         {tab==='driver' && <section className="card"><h2>جولات التوزيع الحالي</h2><p>{number(routes.features.length)} جولة مقترحة. رقم الشاحنة هون معرّف تخطيطي للجولة.</p><div className="fields"><label>الشاحنة<select value={truck} onChange={e=>selectTruck(Number(e.target.value))}>{trucks.map(n=><option key={n} value={n}>شاحنة {number(n)}</option>)}</select></label>
           <label>الجولة<select value={key} onChange={e=>{setTrip(e.target.value);setSelected(null);resetMap();}}>{trips.map(({properties:p})=><option key={tripKey(p)} value={tripKey(p)}>موجة {number(p.wave)} • رحلة {number(p.trip)}</option>)}</select></label></div>
           <div className="metrics"><div><b>{number(ordered.length)}</b><small>وقفة</small></div><div><b>{number(c.km)}</b><small>كم مخططة</small></div><div><b>{number(progress)}</b><small>تم جمعها</small></div></div>
-          <p>{number(c.bins)} حاوية · {number(c.kg)} كغم تقديريًا · المسافة من نقطة الانطلاق لآخر وقفة.</p>
+          <p>{number(c.bins)} حاوية · {number(c.kg)} كغم تقديريًا · قيادة {number(c.driveMinutes ?? Math.ceil(c.km*3))} دقيقة · جمع {number(c.collectionMinutes ?? (ordered.length+2*c.bins))} دقيقة · المجموع {number(c.minutes ?? Math.ceil(c.km*3+10+ordered.length+2*c.bins))} دقيقة.</p>
+          <p>نقطة البداية: مستودع بلدية نابلس · نقطة النهاية: آخر وقفة (وقفة {number(ordered.at(-1)?.properties.seq ?? ordered.length)}) ثم العودة إلى المستودع.</p>
+          <p>وصلات ضيقة {number(c.narrowStreets ?? 0)} · إشارات مرور {number(c.trafficLights ?? 0)}. يتجنّبها المسار إذا وجد طريقًا بديلًا.</p>
           {active && <div className="next"><small>{active===next?'الوقفة التالية':'الوقفة المحددة'}</small><h3>وقفة {number(active.properties.seq)}</h3><p>{number(active.properties.bins)} حاويات · {statusText[status[key+'-'+active.properties.seq]]||'بانتظار الجمع'}</p>
           <div className="actions"><button disabled={saving} className="primary" onClick={()=>changeStatus(active.properties.seq,'done')}>تم الجمع</button><button disabled={saving} onClick={()=>changeStatus(active.properties.seq,'blocked')}>تعذّر الوصول</button>{status[key+'-'+active.properties.seq]&&<button disabled={saving} onClick={()=>changeStatus(active.properties.seq,'')}>إعادة فتح</button>}</div></div>}
           <details><summary>الوقفات بالترتيب</summary><ol>{ordered.map(f=><li key={f.properties.seq}><button onClick={()=>setSelected(f.properties.seq)}>وقفة {number(f.properties.seq)} · {statusText[status[key+'-'+f.properties.seq]]||'بانتظار الجمع'}</button></li>)}</ol></details>

@@ -147,6 +147,8 @@ truck, field `truck`, `wave`, `trip`), `route_stops` and `depot`.
 file keeps the routes safe. If you change the plan, run `08_truck_plan.py` and then
 `09_routes_to_qgis.py` again, and reopen `final_project_routes.qgz` in QGIS.
 
+In the web app, `node rebuild-routes.mjs` builds the plotted collection tours with the same accurate stop order as a service-area route: real road distances that avoid narrow streets and traffic lights, nearest neighbour with single-stop moves, then the return to the depot. Each tour starts at the Nablus Municipality depot, ends at its last stop and returns to the depot. The map uses the same design as the service-area route: white casing, dark line, arrows, green start marker, red end marker and legend. The card shows driving time, collection time, narrow streets and traffic lights.
+
 ## Setup
 
 ```bash
