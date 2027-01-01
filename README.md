@@ -3,6 +3,25 @@
 Spatial analysis of waste bin siting, capacity and collection routes for Nablus, Palestine.
 Built for a spatial data analysis course with Python, QGIS, OpenStreetMap and PCBS population data.
 
+## How to set it up
+# 1. Get the code and the data
+git lfs install
+git clone https://github.com/Osama-07-10/nablus-waste-gis.git
+cd nablus-waste-gis
+git checkout feature/sayrafi-routing-operations
+git lfs pull
+
+# 2. Install the Python packages
+python -m pip install --upgrade pip
+python -m pip install streamlit streamlit-folium folium geopandas pandas numpy pyproj shapely scipy networkx mcp requests
+
+# 3. Install the AI model
+ollama pull qwen3:4b
+
+# 4. Start the app, then open http://127.0.0.1:8501
+python -m streamlit run ai_assistant/app.py --server.address=127.0.0.1 --server.port=8501 --browser.gatherUsageStats=false
+
+
 ## What it does
 
 1. **Bin siting**: places bins where they cover the most people within a 150 m walk on the road network (Maximal Coverage).
